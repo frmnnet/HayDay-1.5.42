@@ -112,6 +112,17 @@ def find_by_runtime_id(data, game_object_id):
                 return index, entry
         except (TypeError, ValueError):
             continue
+    # A habitat converted from a tutorial construction (or created by
+    # sync_habitats in the same turn) has no explicit alias yet.  The client
+    # derives its runtime id from object order, so use that same fallback
+    # instead of reporting "no parent": that is what put animals at absolute
+    # farm coordinates outside their coop.
+    for index, entry in enumerate(objects):
+        try:
+            if _load_runtime_id_for(entry, objects) == wanted:
+                return index, entry
+        except (TypeError, ValueError):
+            continue
     return None, None
 
 

@@ -40,18 +40,57 @@ def entry_for(data, animal_id):
     return entry
 
 
+def habitat_size(entry):
+    """Tile footprint of a habitat from ``animal_habitats.csv``."""
+    try:
+        row = GameData.instance().row_for(int(entry.get("ID") or 0))
+    except (TypeError, ValueError):
+        row = None
+    if row is not None and row.tid == HABITAT_TYPE:
+        return (max(1, int(row.i("TileWidth", 3) or 3)),
+                max(1, int(row.i("TileHeight", 3) or 3)))
+    return 3, 3
+
+
+def _placement_tiles(width, height):
+    """Habitat tiles in a stable, centre-out order.
+
+    The coop and trough pieces occupy ``(0, 0)`` and ``(0, 1)`` in the
+    habitat tile map, so they are used only when every other tile is taken.
+    """
+    blocked = {(0, 0), (0, 1)}
+    tiles = [(x, y) for y in range(height) for x in range(width)
+             if (x, y) not in blocked]
+    tiles.sort(key=lambda tile: (
+        abs(tile[0] - (width - 1) / 2.0)
+        + abs(tile[1] - (height - 1) / 2.0),
+        tile[1], tile[0],
+    ))
+    return tiles + [(0, 0), (0, 1)]
+
+
 def add(data, data_id, accurate_x, accurate_y, habitat_id=None,
         mirrored=False):
+    """Place an animal at habitat-relative coordinates.
+
+    The buy command sends *absolute* accurate coordinates from the client.
+    When its coop is not in the server's object list yet (the tutorial tent
+    is converted client-side only), keep those absolute coordinates privately
+    and let :func:`sync_habitats` finish the placement once the coop exists.
+    """
     parent_x = 0
     parent_y = 0
+    habitat = None
     if habitat_id is not None:
         _index, habitat = HomeObjects.find_by_runtime_id(data, habitat_id)
-        if habitat is not None and HomeObjects.object_type(habitat) in (
+        if habitat is not None and HomeObjects.object_type(habitat) not in (
                 HABITAT_TYPE, 79):
-            parent_x = int(habitat.get(
-                "_AccurateX", int(habitat.get("X") or 0) * 512))
-            parent_y = int(habitat.get(
-                "_AccurateY", int(habitat.get("Y") or 0) * 512))
+            habitat = None
+    if habitat is not None:
+        parent_x = int(habitat.get(
+            "_AccurateX", int(habitat.get("X") or 0) * 512))
+        parent_y = int(habitat.get(
+            "_AccurateY", int(habitat.get("Y") or 0) * 512))
     relative_x = int(accurate_x) - parent_x
     relative_y = int(accurate_y) - parent_y
     entry = {
@@ -63,6 +102,15 @@ def add(data, data_id, accurate_x, accurate_y, habitat_id=None,
         "Fed": False,
         "_PendingRuntime": True,
     }
+    if habitat is None:
+        # sync_habitats resolves this as soon as the matching coop exists.
+        entry["_AbsoluteX"] = int(accurate_x)
+        entry["_AbsoluteY"] = int(accurate_y)
+        entry["_NeedsPlacement"] = True
+        entry["X"] = 0
+        entry["Y"] = 0
+        entry["_AccurateX"] = 0
+        entry["_AccurateY"] = 0
     if mirrored:
         entry["Mirrored"] = True
     if habitat_id is not None:
@@ -193,7 +241,9 @@ def sync_habitats(data):
             continue
         habitat_by_data.setdefault(int(entry.get("ID") or 0), []).append(entry)
 
-    # Add one matching habitat for every species that has animals.
+    # Add one matching habitat for every species that has animals.  When the
+    # buy command arrived before the coop existed, use the absolute client
+    # coordinates so the coop is placed where the client showed it.
     for animal in animals:
         animal_data = int(animal.get("ID") or 0)
         habitat_data = habitat_data_for(animal_data)
@@ -203,40 +253,88 @@ def sync_habitats(data):
             other for other in animals
             if int(other.get("ID") or 0) == animal_data
         ]
-        min_x = min(int(other.get("X") or 0) for other in same_species)
-        min_y = min(int(other.get("Y") or 0) for other in same_species)
+        absolute = [
+            (int(other["_AbsoluteX"]), int(other["_AbsoluteY"]))
+            for other in same_species
+            if other.get("_AbsoluteX") is not None
+            and other.get("_AbsoluteY") is not None
+        ]
+        if absolute:
+            # Use the median spawn tile: one animal can be placed just
+            # outside the fence, and a minimum would shift the whole coop
+            # towards that outlier.
+            tiles_x = sorted(p[0] >> 9 for p in absolute)
+            tiles_y = sorted(p[1] >> 9 for p in absolute)
+            origin_x = max(0, tiles_x[len(tiles_x) // 2] - 1)
+            origin_y = max(0, tiles_y[len(tiles_y) // 2] - 1)
+        else:
+            origin_x = max(
+                0, min(int(o.get("X") or 0) for o in same_species) - 1)
+            origin_y = max(
+                0, min(int(o.get("Y") or 0) for o in same_species) - 1)
         habitat = {
             "ID": habitat_data,
-            "X": max(0, min_x - 1),
-            "Y": max(0, min_y - 1),
-            "_AccurateX": max(0, (min_x - 1) * 512),
-            "_AccurateY": max(0, (min_y - 1) * 512),
+            "X": origin_x,
+            "Y": origin_y,
+            "_AccurateX": origin_x * 512,
+            "_AccurateY": origin_y * 512,
         }
         objects.append(habitat)
         habitat_by_data[habitat_data] = [habitat]
 
-    # HID is the type-local habitat index.  A wrong species parent causes the
-    # client to restore the animal to an old/default place.
-    species_ordinal = {}
+    # Resolve each animal's coop by HID, then keep every animal inside that
+    # coop's tile footprint.  Old saves stored absolute farm X/Y here because
+    # the parent lookup failed while the tutorial coop was being created,
+    # which put animals outside the fence or on top of each other.
+    habitats_by_hid = {}
+    for entry in objects:
+        if HomeObjects.object_type(entry) != HABITAT_TYPE:
+            continue
+        runtime_id = HomeObjects.runtime_id_for(entry, objects)
+        if runtime_id is not None:
+            habitats_by_hid.setdefault(runtime_id % 100000, entry)
+
+    grouped = {}
     for animal in animals:
-        animal_data = int(animal.get("ID") or 0)
-        habitat_data = habitat_data_for(animal_data)
-        habitat = (habitat_by_data.get(habitat_data) or [None])[0]
+        habitat_data = habitat_data_for(int(animal.get("ID") or 0))
+        try:
+            hid = int(animal.get("HID", -1))
+        except (TypeError, ValueError):
+            hid = -1
+        habitat = habitats_by_hid.get(hid)
+        if habitat is None and habitat_by_data.get(habitat_data):
+            habitat = habitat_by_data[habitat_data][0]
         if habitat is None:
             continue
-        new_hid = HomeObjects.runtime_id_for(habitat, objects) % 100000
-        try:
-            old_hid = int(animal.get("HID", -1))
-        except (TypeError, ValueError):
-            old_hid = -1
-        if old_hid != new_hid:
-            ordinal = species_ordinal.get(animal_data, 0)
-            species_ordinal[animal_data] = ordinal + 1
-            animal["X"] = 1 + ordinal % 3
-            animal["Y"] = 1 + ordinal // 3
-            animal["_AccurateX"] = animal["X"] * 512
-            animal["_AccurateY"] = animal["Y"] * 512
-        animal["HID"] = new_hid
+        animal["HID"] = HomeObjects.runtime_id_for(habitat, objects) % 100000
+        grouped.setdefault(id(habitat), (habitat, []))[1].append(animal)
+
+    for habitat, members in grouped.values():
+        width, height = habitat_size(habitat)
+        occupied = set()
+        for animal in members:
+            x = int(animal.get("X") or 0)
+            y = int(animal.get("Y") or 0)
+            if (animal.get("_NeedsPlacement")
+                    or not (0 <= x < width and 0 <= y < height)
+                    or (x, y) in occupied):
+                animal["_NeedsPlacement"] = True
+            else:
+                occupied.add((x, y))
+        for animal in members:
+            if not animal.pop("_NeedsPlacement", False):
+                continue
+            tile = next((candidate for candidate in
+                         _placement_tiles(width, height)
+                         if candidate not in occupied), None)
+            if tile is None:
+                continue
+            animal["X"], animal["Y"] = tile
+            animal["_AccurateX"] = tile[0] * 512
+            animal["_AccurateY"] = tile[1] * 512
+            occupied.add(tile)
+            animal.pop("_AbsoluteX", None)
+            animal.pop("_AbsoluteY", None)
 
     # The tutorial chicken tent is replaced by the claimed chicken habitat.
     habitat_data = {
