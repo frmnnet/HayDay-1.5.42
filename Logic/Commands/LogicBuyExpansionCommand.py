@@ -1,7 +1,7 @@
 from Utils.Logging import logger
 from Utils.Reader import Reader
 from Logic.Commands.LogicCommand import LogicCommand
-from Logic import Achievements
+from Logic import Achievements, Expansions
 
 
 class LogicBuyExpansionCommand(LogicCommand):
@@ -19,8 +19,14 @@ class LogicBuyExpansionCommand(LogicCommand):
     def execute(self, state):
         expansion = self.arg(0, 0)
         row = self.data_row(expansion)
-        if row is None or row.tid != 80:
+        if row is None or row.tid != Expansions.EXPANSION_TABLE:
             logger.info("[CMD] buy expansion {}: unknown row".format(expansion))
+            state.save()
+            return False
+        if Expansions.is_purchased(state.home.data, expansion):
+            # The client refuses this too (its bit is already set), but a
+            # hand-crafted packet must not spend materials on an open plot.
+            logger.info("[CMD] buy expansion {}: already open".format(expansion))
             state.save()
             return False
         if not self.require_unlock(state, row):
@@ -68,9 +74,7 @@ class LogicBuyExpansionCommand(LogicCommand):
             self.take(state, item, amount)
             spent += amount
 
-        expansions = state.home.data.setdefault("Expansions", [])
-        if expansion not in expansions:
-            expansions.append(expansion)
+        if Expansions.mark_purchased(state.home.data, expansion):
             Achievements.record(state, "Expansion")
         logger.info("[CMD] buy expansion {} for {} material(s)".format(
             expansion, spent))

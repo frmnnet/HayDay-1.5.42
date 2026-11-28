@@ -131,7 +131,9 @@ class Home:
         "Productions": {},
         "Inventory": {},
         "Avatar": {"name": "", "level": 1, "icon": 0},
+        # No plot is open until the player buys it (see Logic.Expansions).
         "Expansion": 0,
+        "Expansions": [],
         "Sounds": {},
         "SpecialObjects": [],
         "TimeLists": [],
@@ -174,6 +176,10 @@ class Home:
         for k, v in self.DEFAULT_KEYS.items():
             if k not in self.data:
                 self.data[k] = copy.deepcopy(v)
+        # The client opens a plot only for a purchased expansion, so keep the
+        # count in step with the purchased list on every load/save.
+        from Logic.Expansions import sync as sync_expansions
+        sync_expansions(self.data)
         from Logic.GameData import GameData
         data = GameData.instance()
         # Older builds mirrored transforms into keys the client never reads.

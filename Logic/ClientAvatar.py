@@ -1,4 +1,5 @@
 from Logic.GameData import BITLIST_TABLES, TUTORIAL_TABLE
+from Logic.Expansions import EXPANSION_TABLE, bit_words as expansion_bit_words
 
 
 class LogicClientAvatar:
@@ -122,6 +123,16 @@ class LogicClientAvatar:
                 for instance in ids:
                     if 0 <= instance < n:
                         words[instance >> 5] |= 1 << (instance & 31)
+            elif tid == EXPANSION_TABLE:
+                # These bits mean "expansion purchased" to the client (its
+                # buy command sets one and refuses a set bit).  Keeping them
+                # clear until the player buys a plot is what stops every
+                # expansion from being open on a fresh farm.
+                home = getattr(self.state, "home", None) if self.state else None
+                words = expansion_bit_words(
+                    getattr(home, "data", None) if home is not None else None,
+                    n,
+                )
             else:
                 # LogicInventory::isUnlocked() reads these bit lists -- NOT
                 # the UnlockLevel column alone.  Leaving them empty makes the
