@@ -1,5 +1,5 @@
 {
-    "Host": "192.168.*.*",
+    "Host": "192.168.x.x",
     "Port": 9339,
     "HttpPort": 8080,
     "Maintenance": false,
@@ -17,7 +17,6 @@
     "ExpPoints": 0,
 
     "AssignNewAccounts": true,
-    "ExportHomeJson": true,
     "DbBackups": 3,
 
     "AIName": "Greg",

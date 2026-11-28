@@ -15,10 +15,10 @@ First ever open source Hay Day private server! For version 1.5.42.
 - **Per-player accounts** via SQLite (`hayday.db`, OOP `Account` model) — every
   device gets its own row keyed by `(high_id, low_id)` and its own farm
 - Mutable farm state (`Logic/Home.py`), stored as one JSON blob per account
-  in the database, with a human readable export in `JSON/`
-- Farm **layout** comes from `HomeFile` in `config.json` (`JSON/home.json` by
-  default) and seeds every *new* account; progress is layered on top from the
-  account's saved blob (or `JSON/home_state.json` for the configured account)
+  in SQLite (`hayday.db`); no mutable JSON files are written
+- Farm **layout** comes from the read-only `HomeFile` in `config.json`
+  (`JSON/home.json` by default) and seeds every *new* account; returning
+  accounts are restored exclusively from their saved database blob
 - Logging: colored console + rotating `logs/hayday.log` and `logs/errors.log` (configure `LogLevel`/`LogColor` in `config.json`)
 - HTTP `/status` endpoint for server/account info
 - Full message scaffold: 68 client/server message modules, dynamic `MessageFactory`
@@ -167,11 +167,9 @@ How it behaves:
   for brand-new accounts only** — editing them does not rewrite an existing
   player (use `/status` to see the live values).
 - **The blob and normalized rows are written atomically.**
-  `JSON/home_state.json` (and
-  `JSON/home_state_<high>_<low>.json` for other players) is a read-only
-  export you can inspect or hand edit — flip `ExportHomeJson` to `false` to
-  switch it off. Exports are written atomically (temp file + `os.replace`) so
-  a crash can no longer truncate a save.
+  `JSON/home.json` is a read-only template: it is loaded for every new
+  account and never written by the server, so it always holds a clean farm
+  for the next player. All player progress lives in SQLite only.
 - **Object positions are queryable.** Migration 4 projects the blob into
   `home_objects`, `home_inventory` and `home_sections` in the same
   transaction and reads those normalized rows. Updating `home_objects.X/Y`
@@ -196,8 +194,8 @@ How it behaves:
 
 ```json
 "AssignNewAccounts": true,   // new devices get their own account row
-"ExportHomeJson": true,      // mirror the farm blob to JSON/
 "DbBackups": 3               // how many snapshots to keep in backups/
+"HomeFile": "JSON/home.json" // read-only template for new accounts
 ```
 
 ## Capturing client packets

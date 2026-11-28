@@ -2,38 +2,11 @@ import copy
 import json
 from pathlib import Path
 
-from Utils.Database import atomic_write_text
 from Utils.Logging import logger
 from Logic.GameData import TABLE_IDS
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-STATE_PATH = BASE_DIR / "JSON" / "home_state.json"
 DEFAULT_HOME = BASE_DIR / "JSON" / "home.json"
-
-# Keys that represent runtime progress (layered over the layout file when an
-# account has no database blob yet, and always present in the blob itself).
-# Tile dimensions still come from the configured HomeFile so manual layout
-# edits affect new accounts; per-player objects and timers come from the save.
-PROGRESS_KEYS = (
-    "Objects",
-    "TimeLists", "CreatedAnimalProducts", "MineProducts", "SmelterProducts",
-    "Sounds", "SpecialObjects",
-    "Fields", "Productions", "Inventory", "Avatar", "Expansion",
-    "TutorialCompleted", "TutorialStarted", "TutorialNext",
-    "TutorialsCompleted",
-    "Animals", "FedAnimals", "Orders", "TruckEvents", "CarReward",
-    "PeopleOrders", "Boats",
-    "Boy", "Pets", "_PetFeedTimers", "BuildingUpgrades",
-    "FruitTrees", "Forests",
-    "MysteryBoxes", "RoadsideStand", "MovieTickets", "SpinWheel",
-    "ClientEvents", "AIRoadsideShopOffers",
-    "AchievementsClaimed", "_AchievementsClaimed",
-    "AchievementProgress", "AchievementEvents",
-    "_AchievementProgress", "_AchievementEvents",
-    "_AchievementsInitialized", "RoadsideStandCount",
-    "_RoadsideShopInitialized", "_RoadsideShopLastTimerTick",
-    "_NewspaperAds", "_NewspaperRefreshAt", "_NewspaperSyntheticSequence",
-)
 
 # roadside_shop.csv, table 35 instance 0.  Stand N is ROADSIDE_SHOP_ID + N.
 ROADSIDE_SHOP_ID = TABLE_IDS["roadside_shop"] * 100000
@@ -122,7 +95,11 @@ def _stringify_keys(obj, include_internal=False):
 
 
 def config_home_file():
-    """The farm layout file configured in config.json (HomeFile)."""
+    """The read-only farm template configured in config.json (HomeFile).
+
+    This file seeds brand-new accounts and must never be written to: every
+    player's progress lives in SQLite (``home_states``), not in a JSON file.
+    """
     try:
         conf = json.loads((BASE_DIR / "config.json").read_text(encoding="utf-8"))
         value = conf.get("HomeFile")
@@ -135,7 +112,14 @@ def config_home_file():
 
 
 class Home:
-    """Mutable representation of a player's farm."""
+    """Mutable, in-memory representation of a player's farm.
+
+    The instance is seeded from the read-only ``HomeFile`` template and then
+    owned entirely by SQLite.  There is deliberately no file-backed ``path``
+    or ``save()`` here: persisting user data must go through
+    :meth:`Logic.GameState.GameState.flush`, so the template can never be
+    overwritten with one player's progress.
+    """
 
     # Default farm keys, matching the schema the game client parses
     # (see LogicGameMode::load in the game binary).
@@ -159,8 +143,7 @@ class Home:
         "TutorialsCompleted": [],
     }
 
-    def __init__(self, path=None):
-        self.path = Path(path) if path else STATE_PATH
+    def __init__(self):
         self.data = {}
         self.load()
         self.apply_defaults(reset_runtime=True)
@@ -243,37 +226,22 @@ class Home:
         Forests.sync(self.data)
 
     def load(self):
-        # Base layout always comes from the configured HomeFile (home.json).
-        # Runtime progress is layered on top from home_state.json.
+        """Seed a fresh farm from the read-only ``HomeFile`` template.
+
+        Every new account starts from exactly the same layout.  A returning
+        account is then restored from its SQLite blob by
+        :meth:`Logic.GameState.GameState._load`; no saved JSON file is read
+        here, so one player's progress can never leak into another's farm.
+        """
         self.data = {}
-        base_path = config_home_file()
+        template = config_home_file()
         try:
-            if base_path.exists():
-                self.data = json.loads(base_path.read_text(encoding="utf-8"))
+            if template.exists():
+                self.data = json.loads(template.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.data = {}
-        try:
-            if self.path.exists():
-                saved = json.loads(self.path.read_text(encoding="utf-8"))
-                for key in PROGRESS_KEYS:
-                    if key in saved:
-                        self.data[key] = saved[key]
-        except (OSError, ValueError):
-            pass
         if not self.data:
             self.data = {"TileMapWidth": 48, "TileMapHeight": 32, "Objects": []}
-
-    def save(self):
-        """Write the JSON export of the farm.
-
-        The database (``home_states``) is the source of truth — see
-        :meth:`Logic.GameState.GameState.flush` — this file is a readable
-        copy for humans and for a fresh install with an empty database.
-        Writes are atomic so a crash can never leave a half-written save.
-        """
-        self.apply_defaults()
-        atomic_write_text(
-            self.path, json.dumps(_stringify_keys(self.data)))
 
     def to_json(self, include_internal=False):
         self.apply_defaults()

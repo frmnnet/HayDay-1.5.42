@@ -25,28 +25,11 @@ of silently losing progress.
 import atexit
 import json
 import threading
-from pathlib import Path
 
 from Logic.Account import Account, read_config
-from Logic.Home import Home, STATE_PATH
-from Utils.Database import Database, atomic_write_text
+from Logic.Home import Home
+from Utils.Database import Database
 from Utils.Logging import logger
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-
-def home_path_for(high_id, low_id):
-    """Export file for an account.
-
-    The account configured in config.json keeps using ``JSON/home_state.json``
-    (backwards compatible with existing installs); every other player gets its
-    own file instead of silently sharing that one.
-    """
-    conf = read_config()
-    if (conf.get("AccountHighID", 0) == high_id
-            and conf.get("AccountLowID", 1) == low_id):
-        return STATE_PATH
-    return STATE_PATH.parent / "home_state_{}_{}.json".format(high_id, low_id)
 
 
 class GameState:
@@ -135,19 +118,19 @@ class GameState:
         self.low_id = int(low_id)
         self.account = account or Account.load(
             db=self.db, high_id=self.high_id, low_id=self.low_id)
-        self.home = Home(path=home_path_for(self.high_id, self.low_id))
+        # Fresh accounts start from the read-only home.json template; SQLite
+        # restores returning accounts below.  Nothing writes JSON files.
+        self.home = Home()
         # Guards everything that mutates this account (turns come in on
         # different threads for a reconnecting player).
         self.lock = threading.RLock()
         self._home_dirty = False
         self._account_dirty = False
-        # Read once: this is touched on every flush.
-        self.export_json = bool(read_config().get("ExportHomeJson", True))
         self._load()
 
     # -- loading ------------------------------------------------------------ #
     def _load(self):
-        """DB blob wins; the JSON file is only a fallback for old installs."""
+        """SQLite is the only source of truth for a returning account."""
         try:
             saved = self.db.get_home(self.high_id, self.low_id)
             if saved:
@@ -168,8 +151,8 @@ class GameState:
         except Exception:
             logger.exception("[DB] could not read farm blob {}:{}".format(
                 self.high_id, self.low_id))
-        # No blob yet: keep whatever the JSON layer produced (first run or a
-        # database that predates home_states), then persist it.
+        # No blob yet: keep the fresh home.json template (new account), then
+        # persist it to the database so later sessions restore from SQLite.
         with self.lock:
             self.home.apply_defaults(reset_runtime=True)
             from Logic import Achievements
@@ -253,15 +236,15 @@ class GameState:
             self._account_dirty = True
 
     def flush(self):
-        """Persist the changed halves in one transaction.  Returns True if written."""
+        """Persist the changed halves to SQLite.  Returns True if written."""
         with self.lock:
             if not self.dirty:
                 return False
             # Serialize inside the lock: a concurrent turn must not mutate the
             # farm halfway through json.dumps().  Account-only changes (most
             # reward commands) do not pay for a farm serialization at all.
-            # Persist hidden fixed-point coordinates in SQLite, but the JSON
-            # export and client home packet strip them in Home.to_json().
+            # Hidden fixed-point coordinates are persisted in SQLite; the
+            # client home packet strips them via Home.to_json().
             blob = self.home.to_json(include_internal=True) \
                 if self._home_dirty else None
             try:
@@ -278,15 +261,6 @@ class GameState:
             self._account_dirty = False
             if blob is not None:
                 self._home_dirty = False
-            # Keep the optional export ordered with state writes.  Releasing
-            # the lock first lets a newer flush write the JSON and an older
-            # thread overwrite it with stale data.
-            if blob is not None and self.export_json:
-                try:
-                    atomic_write_text(
-                        self.home.path, self.home.to_json(include_internal=False))
-                except OSError as exc:
-                    logger.warning("[DB] home export failed: {}".format(exc))
         return True
 
 

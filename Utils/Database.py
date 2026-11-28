@@ -18,7 +18,8 @@ Why this looks the way it does
   blob while ``home_objects``, ``home_inventory`` and ``home_sections`` are
   written in the same transaction.  Reads prefer those normalized rows, so
   object coordinates and inventory are inspectable and editable in SQLite.
-  ``JSON/home_state.json`` is only an export.
+  SQLite is the only persistence layer: ``JSON/home.json`` is a read-only
+  template for new accounts and is never modified by the server.
 
 Usage::
 
@@ -29,7 +30,6 @@ Usage::
         db.upsert_account(0, 1, cash=100)
 """
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -638,23 +638,3 @@ def _config_int(key, default):
     except Exception:
         return default
 
-
-def atomic_write_text(path, text):
-    """Write ``text`` to ``path`` without ever leaving a truncated file.
-
-    A partial write (crash, power loss, killed server) used to corrupt
-    ``home_state.json``, which the client then refuses to load.  The payload
-    goes to a temp file next to the target and is swapped in atomically.
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        # os.replace() is atomic on the same volume: readers see either the
-        # old file or the complete new one, never a half-written save.
-        os.replace(str(tmp), str(path))
-    except Exception:
-        if tmp.exists():
-            tmp.unlink()
-        raise

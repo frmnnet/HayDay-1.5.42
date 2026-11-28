@@ -3,7 +3,15 @@ from Utils.Reader import Reader
 from Packets.Messages.Server.LoginOkMessage import LoginOkMessage
 from Packets.Messages.Server.LoginFailedMessage import LoginFailedMessage
 from Logic.Account import Account, read_config
+from Logic.Device import Device
 from Utils.Database import Database
+from threading import RLock
+
+
+# Account lookup and online registration must be one atomic operation.  Two
+# fresh clients commonly send the same initial accountId (usually 1); without
+# this lock both connections can observe that account as offline and claim it.
+_login_lock = RLock()
 
 
 class LoginMessage(Reader):
@@ -38,11 +46,12 @@ class LoginMessage(Reader):
             LoginFailedMessage(self.device, 10, "Maintenance").Send()
             return
 
-        account = self._resolve_account(conf)
-        self.device.account = account
-        self.device.high_id = account.high_id
-        self.device.low_id = account.low_id
-        self.device.register_online()
+        with _login_lock:
+            account = self._resolve_account(conf)
+            self.device.account = account
+            self.device.high_id = account.high_id
+            self.device.low_id = account.low_id
+            self.device.register_online()
         logger.info("[LOGIN] {} -> account {}:{} ({!r})".format(
             self.device.socket.getpeername()[0]
             if self.device.socket else "?",
@@ -77,6 +86,20 @@ class LoginMessage(Reader):
                 return Account.get_or_create(resolved_high, resolved_low,
                                              pass_token=token, db=db)
             account = Account.from_row(row, db=db)
+            if Device.online_for_account(
+                    resolved_high, resolved_low):
+                if conf.get("AssignNewAccounts", True):
+                    allocated = Account.allocate(db=db, pass_token=token)
+                    logger.warning(
+                        "[LOGIN] account {}:{} is already online; "
+                        "allocated {}:{} for this client".format(
+                            resolved_high, resolved_low,
+                            allocated.high_id, allocated.low_id))
+                    return allocated
+                logger.warning(
+                    "[LOGIN] account {}:{} is already online and new "
+                    "account allocation is disabled".format(
+                        resolved_high, resolved_low))
             if self.pass_token and account.pass_token \
                     and self.pass_token != account.pass_token:
                 logger.warning(
