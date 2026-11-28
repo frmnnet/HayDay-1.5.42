@@ -32,7 +32,7 @@ class OwnHomeDataMessage(Writer):
             # The client regenerates object ids while this exact JSON is
             # loaded, so refresh the server's command aliases from the same
             # order immediately before serializing it.
-            TruckOrders.ensure_client_objects(home.data)
+            TruckOrders.ensure_client_objects(home.data, state.account.exp_level)
             Wheel.ensure(home.data, state.account.exp_level)
             MysteryBoxes.sync(state, state.account.exp_level)
             RoadsideStand.ensure(home.data, state.account.exp_level)
@@ -52,6 +52,7 @@ class OwnHomeDataMessage(Writer):
             # load-scoped ids), so let Main's packet flush persist them.
             state.save()
             self.writeInt(now_seconds())  # game-mode start time, in seconds
-            self.writeString(home.to_json())  # farm
+            self.writeString(
+                home.to_json(level=state.account.exp_level))  # farm
             LogicClientAvatar(conf, data, state).encode(self)
             self.writeInt(0)

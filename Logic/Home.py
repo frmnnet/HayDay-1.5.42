@@ -161,7 +161,7 @@ class Home:
             self.data.setdefault("Productions", {}), home_data=self.data
         ).sync_from_objects()
 
-    def apply_defaults(self, reset_runtime=False):
+    def apply_defaults(self, reset_runtime=False, level=None):
         """Fill in missing farm keys with the game's default schema.
 
         Defaults are deep-copied: sharing ``DEFAULT_KEYS``' list/dict objects
@@ -214,7 +214,7 @@ class Home:
         Storage.sync_rank_resources(self.data)
         sync_habitats(self.data)
         sync_from_metadata(self.data)
-        normalize_truck_orders(self.data)
+        normalize_truck_orders(self.data, level)
         # Rebuild OOP views so they point at the (possibly new) dicts.
         from Logic.Inventory import Inventory
         from Logic.Fields import FieldManager
@@ -249,7 +249,7 @@ class Home:
         if not self.data:
             self.data = {"TileMapWidth": 48, "TileMapHeight": 32, "Objects": []}
 
-    def to_json(self, include_internal=False):
-        self.apply_defaults()
+    def to_json(self, include_internal=False, level=None):
+        self.apply_defaults(level=level)
         return json.dumps(_stringify_keys(
             self.data, include_internal=include_internal))

@@ -41,7 +41,8 @@ class OtherHomeDataMessage(Writer):
                     seller_state.home.data,
                     seller_state.account.exp_level)
                 seller_state.save()
-                home_json = seller_state.home.to_json()
+                home_json = seller_state.home.to_json(
+                    level=seller_state.account.exp_level)
 
             if len(home_json.encode("utf-8")) > 900000:
                 raise ValueError(

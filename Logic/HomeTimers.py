@@ -28,7 +28,7 @@ def sync(state, now=None, spawn_mystery=False):
 
     HomeAnimals.sync_from_metadata(data, now)
     HomeBuildings.sync_timers(data, now)
-    TruckOrders.normalize(data)
+    TruckOrders.normalize(data, level)
     Pets.sync(data, now)
     FruitTrees.sync(data, now)
     Forests.sync(data, now)

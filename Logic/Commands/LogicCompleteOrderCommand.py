@@ -26,6 +26,9 @@ class LogicCompleteOrderCommand(LogicCommand):
     def execute(self, state):
         order = self.f1
         level = int(getattr(state.account, "exp_level", 1) or 1)
+        if not TruckOrders.unlocked(level):
+            state.save()
+            return False
         level_row = self.data.level_row(level)
         cooldown = (
             level_row.i("OrderCancelTimeMin", 0) * 60

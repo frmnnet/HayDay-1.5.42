@@ -17,7 +17,12 @@ class LogicCollectCarCommand(LogicCommand):
     FIELDS = ['tick']
 
     def execute(self, state):
-        reward = TruckOrders.collect(state.home.data, now=self.now)
+        level = int(getattr(state.account, "exp_level", 1) or 1)
+        if not TruckOrders.unlocked(level):
+            state.save()
+            return False
+        reward = TruckOrders.collect(
+            state.home.data, now=self.now, level=level)
         if reward is None:
             logger.info("[CMD] collect car: nothing to claim")
             state.save()

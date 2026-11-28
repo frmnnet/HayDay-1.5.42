@@ -139,7 +139,8 @@ class GameState:
                     before = json.loads(json.dumps(data))
                     with self.lock:
                         self.home.data = data
-                        self.home.apply_defaults(reset_runtime=True)
+                        self.home.apply_defaults(
+                            reset_runtime=True, level=self.account.exp_level)
                         from Logic import Achievements
                         Achievements.normalize(self)
                         # Loading also repairs legacy ids and malformed
@@ -154,7 +155,8 @@ class GameState:
         # No blob yet: keep the fresh home.json template (new account), then
         # persist it to the database so later sessions restore from SQLite.
         with self.lock:
-            self.home.apply_defaults(reset_runtime=True)
+            self.home.apply_defaults(
+                reset_runtime=True, level=self.account.exp_level)
             from Logic import Achievements
             Achievements.normalize(self)
         self._home_dirty = True
@@ -245,7 +247,8 @@ class GameState:
             # reward commands) do not pay for a farm serialization at all.
             # Hidden fixed-point coordinates are persisted in SQLite; the
             # client home packet strips them via Home.to_json().
-            blob = self.home.to_json(include_internal=True) \
+            blob = self.home.to_json(
+                include_internal=True, level=self.account.exp_level) \
                 if self._home_dirty else None
             try:
                 with self.db.transaction():

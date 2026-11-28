@@ -11,8 +11,12 @@ class LogicRemoveNewFlagFromOrdersCommand(LogicCommand):
     FIELDS = ['int', 'tick']
 
     def execute(self, state):
+        level = int(getattr(state.account, "exp_level", 1) or 1)
+        if not TruckOrders.unlocked(level):
+            state.save()
+            return False
         # The payload is the order-table data id, not one order slot.
-        TruckOrders.clear_new_flags(state.home.data)
+        TruckOrders.clear_new_flags(state.home.data, level)
         state.save()
         return True
     def decode(self):
