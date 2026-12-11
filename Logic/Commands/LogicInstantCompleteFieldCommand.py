@@ -45,8 +45,8 @@ class LogicInstantCompleteFieldCommand(LogicCommand):
             return False
         HomeFields.set_ready(state.home.data, field_id, crop)
         state.home.fields.set(
-            field_id, Field(crop=crop, state=Field.READY,
-                            planted=0, ready=0))
+            HomeFields.key_for(state.home.data, field_id),
+            Field(crop=crop, state=Field.READY, planted=0, ready=0))
         logger.info("[CMD] instant complete field {}".format(field_id))
         state.save()
         return True

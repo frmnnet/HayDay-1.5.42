@@ -72,6 +72,12 @@ def entry_for(data, field_id):
     return entry
 
 
+def key_for(data, field_id):
+    """Stable key of a field in the server's ``Fields`` dictionary."""
+    canonical = HomeObjects.canonical_field_id(data, field_id)
+    return canonical if canonical is not None else int(field_id or 0)
+
+
 def sync_manager(data, manager=None, now=None):
     """Rebuild the in-memory field view from client-visible objects."""
     now = now_seconds() if now is None else int(now)
@@ -82,18 +88,20 @@ def sync_manager(data, manager=None, now=None):
     }
     manager.data.clear()
     objects = data.setdefault("Objects", [])
-    for entry in objects:
-        if HomeObjects.object_type(entry) != 4:
-            continue
-        runtime_id = HomeObjects.runtime_id_for(entry, objects)
+    field_entries = [entry for entry in objects
+                     if HomeObjects.object_type(entry) == 4]
+    for slot, entry in enumerate(field_entries):
+        # Key by stable load-order position, never by the mutable client
+        # alias the harvest cycle reassigns.
+        field_id = HomeObjects.FIELD_BASE + slot
         crop = int(entry.get("ID") or 0)
         if crop == EMPTY_FIELD_ID:
             _clear_timer(entry)
             entry.pop("_ReadyAt", None)
-            manager.set(runtime_id, Field(crop=0, state=Field.EMPTY,
+            manager.set(field_id, Field(crop=0, state=Field.EMPTY,
                                           planted=0, ready=0))
         else:
-            existing = existing_states.get(str(runtime_id), Field(crop=0))
+            existing = existing_states.get(str(field_id), Field(crop=0))
             total, ticks = _ticks_left(entry, now)
             deadline = _ready_at(entry)
             if deadline is None and ticks > 0:
@@ -108,27 +116,27 @@ def sync_manager(data, manager=None, now=None):
                         existing.ready - existing.planted,
                         seconds_to_ticks(existing.ready - now),
                     )
-                    manager.set(runtime_id, existing)
+                    manager.set(field_id, existing)
                     continue
                 existing.state = Field.READY
                 _clear_timer(entry)
                 entry.pop("_ReadyAt", None)
-                manager.set(runtime_id, existing)
+                manager.set(field_id, existing)
             elif existing.crop == crop and existing.state == Field.READY:
                 _clear_timer(entry)
                 entry.pop("_ReadyAt", None)
-                manager.set(runtime_id, existing)
+                manager.set(field_id, existing)
             elif deadline is not None and deadline > now:
                 total = max(1, total)
                 _set_timer(entry, total, seconds_to_ticks(deadline - now))
-                manager.set(runtime_id, Field(
+                manager.set(field_id, Field(
                     crop=crop, state=Field.GROWING,
                     planted=deadline - total, ready=deadline))
             else:
                 # Objects without a live Timer are mature.
                 _clear_timer(entry)
                 entry.pop("_ReadyAt", None)
-                manager.set(runtime_id, Field(crop=crop, state=Field.READY,
+                manager.set(field_id, Field(crop=crop, state=Field.READY,
                                               planted=0, ready=0))
     return manager
 

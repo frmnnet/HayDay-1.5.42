@@ -40,7 +40,7 @@ class LogicHarvestFieldCommand(LogicCommand):
             state.save()
             return False
         field = Field(crop=0, state=Field.EMPTY, planted=0, ready=0)
-        fields.set(field_id, field)
+        fields.set(HomeFields.key_for(state.home.data, field_id), field)
         entry = HomeFields.set_empty(state.home.data, field_id)
         self.give(state, crop, amount)
         if exp:

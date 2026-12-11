@@ -1,6 +1,6 @@
 """Construction-site state for purchased processing buildings."""
 from Logic import HomeObjects
-from Logic.GameData import GameData, TABLE_IDS
+from Logic.GameData import GameData, TABLE_IDS, TABLES
 from Logic.GameTime import now_seconds, sync_timer
 
 CONSTRUCTION_TYPE = TABLE_IDS["construction_buildings"]
@@ -110,19 +110,66 @@ def normalize_upgrades(data):
             record["Level"] = 2
 
 
+def target_data_for(entry):
+    """Target building id of a construction site.
+
+    Purchased processing buildings carry an explicit ``TargetData``.  The
+    tutorial ChickenTent is seeded without one; its target is named in the
+    ``OnlyForBuilding`` column of construction_buildings.csv.
+    """
+    try:
+        return int(entry.get("TargetData"))
+    except (TypeError, ValueError):
+        pass
+    try:
+        row = GameData.instance().row_for(int(entry.get("ID") or 0))
+    except (TypeError, ValueError):
+        return None
+    if row is None:
+        return None
+    name = (row.s("OnlyForBuilding") or "").strip()
+    if not name:
+        return None
+    game_data = GameData.instance()
+    for tid in sorted(TABLES):
+        if tid == CONSTRUCTION_TYPE:
+            continue
+        candidate = game_data.find(tid, name)
+        if candidate is not None:
+            return candidate.global_id
+    return None
+
+
+def completed_from(data, construction_runtime_id):
+    """Object whose construction was finished from this client runtime id."""
+    try:
+        wanted = int(construction_runtime_id)
+    except (TypeError, ValueError):
+        return None
+    for entry in data.get("Objects", []):
+        if not isinstance(entry, dict):
+            continue
+        try:
+            if int(entry.get("_CompletedFrom")) == wanted:
+                return entry
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def complete(data, construction_runtime_id, now=None, force=False):
-    """Convert a construction site into its target processing building."""
+    """Convert a construction site into its target building."""
     _, entry = HomeObjects.find_by_runtime_id(data, construction_runtime_id)
     if entry is None or HomeObjects.object_type(entry) != CONSTRUCTION_TYPE:
         return None
-    try:
-        target_data = int(entry.get("TargetData"))
-    except (TypeError, ValueError):
+    target_data = target_data_for(entry)
+    if target_data is None:
         return None
     now = now_seconds() if now is None else int(now)
     if not force and int(entry.get("_ReadyAt") or 0) > now:
         _sync_entry(entry, now)
         return None
+    row = GameData.instance().row_for(target_data)
     entry["ID"] = target_data
     entry.pop("TargetData", None)
     entry.pop("ConstructionTimer", None)
@@ -130,4 +177,9 @@ def complete(data, construction_runtime_id, now=None, force=False):
     entry.pop("_TotalSeconds", None)
     entry.pop("_PendingRuntime", None)
     entry.pop("_ClientRuntimeID", None)
+    entry["_CompletedFrom"] = int(construction_runtime_id)
+    # A timed completion is rewarded when the client collects the exp.  An
+    # instant completion already paid out in LogicInstantCompleteBuildingCommand.
+    if not force:
+        entry["_CollectExp"] = int(row.i("ExpToBuild", 0)) if row else 0
     return target_data

@@ -18,6 +18,7 @@ class LogicBoostFieldCommand(LogicCommand):
         booster = self.data_row(self.f0)
         field_id = self.f1
         entry = HomeFields.entry_for(state.home.data, field_id)
+        field_id = HomeFields.key_for(state.home.data, field_id)
         field = state.home.fields.get(field_id)
         if (booster is None or booster.tid != 17 or entry is None
                 or not field.crop or field.state == Field.EMPTY):

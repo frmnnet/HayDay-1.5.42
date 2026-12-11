@@ -55,7 +55,8 @@ class LogicPlantSeedsCommand(LogicCommand):
             state.save()
             return False
         field = state.home.fields.plant(
-            field_id, crop, grow_time=grow_time, now=now)
+            HomeFields.key_for(state.home.data, field_id),
+            crop, grow_time=grow_time, now=now)
         HomeFields.set_growing(
             state.home.data, field_id, crop,
             total_seconds=grow_time, ready_at=field.ready, now=now)

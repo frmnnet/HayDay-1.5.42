@@ -8,11 +8,79 @@ crop happens to be growing on it.
 """
 
 
+FIELD_BASE = 4 * 100000
+
+
 def object_type(entry):
     try:
         return int(entry.get("ID")) // 100000
     except (AttributeError, TypeError, ValueError):
         return None
+
+
+def _field_slots(data):
+    """All field objects with their stable load-order position."""
+    objects = data.setdefault("Objects", [])
+    return [(index, entry) for index, entry in enumerate(objects)
+            if object_type(entry) == 4]
+
+
+def canonical_field_id(data, game_object_id):
+    """Stable id for a field referenced by any client runtime-id cycle.
+
+    After a harvest the client replaces the crop field with a fresh empty
+    field object.  Its runtime id continues the per-load counter in the
+    *order the fields were harvested* -- not in field order -- so mapping a
+    new id with ``id % field_count`` points at the wrong tile.  The server
+    records that mapping when the harvest commands arrive (see
+    :func:`bind_recreated_field`) and looks it up here.
+    """
+    slots = _field_slots(data)
+    try:
+        wanted = int(game_object_id)
+    except (TypeError, ValueError):
+        return None
+    if wanted // 100000 != 4 or not slots:
+        return None
+    aliases = data.get("_FieldAliases")
+    if isinstance(aliases, dict):
+        mapped = aliases.get(str(wanted))
+        if mapped is not None:
+            try:
+                return int(mapped)
+            except (TypeError, ValueError):
+                pass
+    # Base-cycle ids (and a best-effort fallback for a missed harvest).
+    ordinal = wanted % 100000
+    return FIELD_BASE + ordinal % len(slots)
+
+
+def field_next_id(data):
+    """Next runtime id the client will give a recreated field object."""
+    high = FIELD_BASE + max(0, len(_field_slots(data)) - 1)
+    aliases = data.get("_FieldAliases")
+    if isinstance(aliases, dict):
+        for key in aliases:
+            try:
+                high = max(high, int(key))
+            except (TypeError, ValueError):
+                pass
+    return high + 1
+
+
+def bind_recreated_field(data, stable_field_id):
+    """Remember that the next client field id belongs to ``stable_field_id``."""
+    try:
+        stable = int(stable_field_id)
+    except (TypeError, ValueError):
+        return None
+    aliases = data.get("_FieldAliases")
+    if not isinstance(aliases, dict):
+        aliases = {}
+        data["_FieldAliases"] = aliases
+    new_id = field_next_id(data)
+    aliases[str(new_id)] = stable
+    return new_id
 
 
 def runtime_id_for(entry, objects):
@@ -54,27 +122,21 @@ def resolve_runtime_id(data, game_object_id):
     ``400000..400011``).  The persisted object order is stable, so map the
     cycle ordinal back to the matching field entry and bind the new alias.
     """
-    index, entry = find_by_runtime_id(data, game_object_id)
-    if entry is not None:
-        return index, entry
-    try:
-        wanted = int(game_object_id)
-    except (TypeError, ValueError):
-        return None, None
-    if wanted // 100000 != 4:
-        return None, None
     objects = data.setdefault("Objects", [])
-    fields = [
-        (candidate_index, candidate)
-        for candidate_index, candidate in enumerate(objects)
-        if object_type(candidate) == 4
-    ]
-    if not fields:
+    index, entry = find_by_runtime_id(data, game_object_id)
+    if entry is not None and object_type(entry) != 4:
+        return index, entry
+    # Fields are resolved through the stable alias map, never through the
+    # mutable _ClientRuntimeID: that made a recycled id a second identity
+    # for a tile and moved crops between fields.
+    stable = canonical_field_id(data, game_object_id)
+    if stable is None:
         return None, None
-    ordinal = wanted % 100000
-    index, entry = fields[ordinal % len(fields)]
-    entry["_ClientRuntimeID"] = wanted
-    return index, entry
+    slots = _field_slots(data)
+    position = stable - FIELD_BASE
+    if not (0 <= position < len(slots)):
+        return None, None
+    return slots[position]
 
 
 def reset_runtime_ids(data):
@@ -86,6 +148,9 @@ def reset_runtime_ids(data):
     so aliases from a previous load cannot be reused after OwnHomeData.
     """
     objects = data.setdefault("Objects", [])
+    # Runtime ids are scoped to one home load.  The next load starts a new
+    # field-id cycle, so last session's recreated-field aliases are stale.
+    data.pop("_FieldAliases", None)
     aliases = {}
     for entry in objects:
         if not isinstance(entry, dict) or entry.get("Stored"):
@@ -191,7 +256,9 @@ def _translate(entry, dx, dy):
 
 def move(data, game_object_id, dx, dy):
     """Apply the client's accurate-coordinate delta to one object."""
-    _, entry = find_by_runtime_id(data, game_object_id)
+    # Use resolve_runtime_id so fields addressed by a recycled id (after a
+    # harvest) still map to the right tile instead of "no such object".
+    _, entry = resolve_runtime_id(data, game_object_id)
     if entry is None:
         return None
     # The Mach-O saves getTileXForSaving/getTileYForSaving, which divide by
@@ -203,7 +270,7 @@ def move(data, game_object_id, dx, dy):
 
 def mirror(data, game_object_id):
     """Toggle the client-visible mirror flag for one object."""
-    _, entry = find_by_runtime_id(data, game_object_id)
+    _, entry = resolve_runtime_id(data, game_object_id)
     if entry is None:
         return None
     entry["Mirrored"] = not bool(entry.get("Mirrored"))
@@ -212,7 +279,7 @@ def mirror(data, game_object_id):
 
 def remove(data, game_object_id):
     """Remove and return one placed object referenced by runtime id."""
-    index, entry = find_by_runtime_id(data, game_object_id)
+    index, entry = resolve_runtime_id(data, game_object_id)
     if entry is None:
         return None
     return data["Objects"].pop(index)
