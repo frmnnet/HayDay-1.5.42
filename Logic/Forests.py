@@ -49,6 +49,7 @@ def begin(data, runtime_id, row, instant=False, now=None):
         entry["DestructionStarted"] = True
         entry["_ReadyAt"] = ready_at
         entry["_TotalSeconds"] = duration
+        entry.pop("_DestroyCompletedAt", None)
         sync_timer(entry, "DestructionTimer", duration, ready_at, now)
         if ready_at <= now:
             entry["_DestroyCompletedAt"] = ready_at
@@ -56,31 +57,27 @@ def begin(data, runtime_id, row, instant=False, now=None):
 
 
 def sync(data, now=None):
-    """Restore destruction timers from their absolute persisted deadlines."""
-    now = now_seconds() if now is None else int(now)
-    records = data.setdefault(KEY, {})
-    if not isinstance(records, dict):
-        records = {}
-        data[KEY] = records
+    """Restore destruction timers from their absolute persisted deadlines.
 
-    # Absolute deadlines live on the object itself so runtime-id renumbering
-    # while loading the home cannot detach them from their record.
-    for entry in data.get("Objects", []):
+    Records are keyed by runtime id, but ids are regenerated from object order
+    on every home load, so a saved key can point at a *different* obstacle
+    once an earlier removal shifted its ordinal.  The authoritative deadline
+    therefore lives on the object itself (``_ReadyAt``) and the record dict is
+    rebuilt from the objects on every sync instead of being trusted.
+    """
+    now = now_seconds() if now is None else int(now)
+    objects = data.get("Objects", [])
+    records = {}
+
+    for entry in objects:
         if HomeObjects.object_type(entry) != FOREST_TYPE:
             continue
-        runtime_id = str(HomeObjects.runtime_id_for(
-            entry, data.get("Objects", [])))
+        runtime_id = str(HomeObjects.runtime_id_for(entry, objects))
         ready_at = entry.get("_ReadyAt")
         total = max(0, int(entry.get("_TotalSeconds", 0) or 0))
         if ready_at is None:
-            value = records.get(runtime_id)
-            if isinstance(value, dict):
-                ready_at = value.get("Ready")
-                total = max(0, int(value.get("TotalSeconds", 0) or 0))
-                if ready_at is not None:
-                    entry["_ReadyAt"] = int(ready_at)
-                    entry["_TotalSeconds"] = total
-        if ready_at is None:
+            # Legacy saves may only have the client timer; infer an absolute
+            # deadline so it keeps counting across reconnects.
             timer = entry.get("DestructionTimer")
             left = remaining_seconds(timer)
             if left <= 0:
@@ -108,46 +105,4 @@ def sync(data, now=None):
             entry.pop("_TotalSeconds", None)
             entry["_DestroyCompletedAt"] = ready_at
 
-    for runtime_id, value in list(records.items()):
-        entry = entry_for(data, runtime_id)
-        if entry is None:
-            records.pop(runtime_id, None)
-            continue
-        if entry.get("_ReadyAt") is not None:
-            continue
-        if not isinstance(value, dict):
-            records.pop(runtime_id, None)
-            entry.pop("DestructionTimer", None)
-            continue
-        try:
-            ready_at = int(value.get("Ready") or 0)
-            total = max(0, int(value.get("TotalSeconds") or 0))
-        except (TypeError, ValueError):
-            continue
-        entry["DestructionStarted"] = True
-        sync_timer(entry, "DestructionTimer", total, ready_at, now)
-        if ready_at <= now:
-            entry["_DestroyCompletedAt"] = ready_at
-
-    # Legacy saves may only have the client timer; infer an absolute deadline
-    # so it continues counting across reconnects instead of resetting.
-    for entry in data.get("Objects", []):
-        if HomeObjects.object_type(entry) != FOREST_TYPE:
-            continue
-        runtime_id = str(HomeObjects.runtime_id_for(
-            entry, data.get("Objects", [])))
-        if runtime_id in records:
-            continue
-        timer = entry.get("DestructionTimer")
-        left = remaining_seconds(timer)
-        if left <= 0:
-            continue
-        total = max(
-            left, int(timer.get("StartSeconds", left) or left)
-            if isinstance(timer, dict) else left)
-        records[runtime_id] = {
-            "DataId": int(entry.get("ID") or 0),
-            "StartedAt": now,
-            "Ready": now + left,
-            "TotalSeconds": total,
-        }
+    data[KEY] = records

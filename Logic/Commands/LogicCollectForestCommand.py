@@ -1,6 +1,7 @@
-from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
 from Logic import Forests, HomeObjects
+from Logic.Commands.LogicCommand import LogicCommand
+from Utils.Logging import logger
+from Utils.Reader import Reader
 
 
 class LogicCollectForestCommand(LogicCommand):
@@ -12,19 +13,29 @@ class LogicCollectForestCommand(LogicCommand):
     FIELDS = ['int', 'tick']
 
     def execute(self, state):
-        entry = Forests.entry_for(state.home.data, self.f0)
+        data = state.home.data
+        entry = Forests.entry_for(data, self.f0)
         if entry is None:
             state.save()
             return False
-        record = Forests.record(state.home.data, self.f0)
+        records = data.get(Forests.KEY)
+        records = records if isinstance(records, dict) else {}
+        record = records.get(str(self.f0))
+        record = record if isinstance(record, dict) else {}
         if int(record.get("Ready") or 0) > self.now:
             state.save()
             return False
-        exp = int(record.get("Exp") or 0)
-        HomeObjects.remove(state.home.data, self.f0)
-        state.home.data.get(Forests.KEY, {}).pop(str(self.f0), None)
+        # The exp belongs to the cleared obstacle's data row, not to a record
+        # whose runtime-id key may have moved to another tree after a reload.
+        exp = 0
+        if entry.get("DestructionStarted") or record:
+            row = Forests.data_row(entry)
+            exp = row.i("ExpClear", 0) if row is not None else 0
+        HomeObjects.remove(data, self.f0)
+        records.pop(str(self.f0), None)
         if exp:
             self.earn_exp(state, exp)
+        logger.info(f"[CMD] collect forest {self.f0} (+{exp} exp)")
         state.save()
         return True
     def decode(self):

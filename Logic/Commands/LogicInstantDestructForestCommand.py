@@ -1,6 +1,6 @@
-from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
 from Logic import Forests, HomeObjects
+from Logic.Commands.LogicCommand import LogicCommand
+from Utils.Reader import Reader
 
 
 class LogicInstantDestructForestCommand(LogicCommand):
@@ -14,7 +14,7 @@ class LogicInstantDestructForestCommand(LogicCommand):
     def execute(self, state):
         entry = Forests.entry_for(state.home.data, self.f0)
         row = Forests.data_row(entry)
-        if entry is None or row is None:
+        if entry is None or row is None or entry.get("DestructionStarted"):
             state.save()
             return False
         cost = row.i("InstantComplete", 0)
