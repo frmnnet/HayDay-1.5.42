@@ -1,14 +1,17 @@
+from Logic import Achievements, People
+from Logic.Commands.LogicCommand import LogicCommand
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
-from Logic import Achievements
 
 
 class LogicCompletePeopleOrderCommand(LogicCommand):
-    """Complete a visitor order (f0 = ``tutorial_people_orders.csv`` row).
+    """Complete a visitor order (f0 = the visitor's game object id).
 
-    ``LogicPeopleOrder`` rewards are derived from the requested good's
-    ``OrderPrice`` / ``OrderExp`` columns, multiplied by ``GoodAmount``.
+    The client spawns and walks visitors itself (``LogicPeopleSpawner``), so
+    the server usually has no order for the id: it pays the level's
+    ``GuestOrderValue``.  A visitor object authored by an older build still
+    carries ``GoodGlobalId``/``GoodAmount`` and is paid with
+    ``LogicPeople::calculateRewards`` after the crop is spent.
     """
 
     NAME = "LogicCompletePeopleOrderCommand"
@@ -16,29 +19,45 @@ class LogicCompletePeopleOrderCommand(LogicCommand):
     FIELDS = ['int', 'tick']
 
     def execute(self, state):
-        order = self.f0
-        row = self.data.row(51, order)  # tutorial_people_orders
-        good_name = row.s("Good") if row is not None else ""
-        amount = row.i("GoodAmount", 0) if row is not None else 0
-        amount = max(1, amount)
-
-        good = self.item(good_name)
-        cash = good.i("OrderPrice", 0) * amount if good is not None else 0
-        exp = good.i("OrderExp", 0) * amount if good is not None else 0
-        if cash <= 0:
-            level = int(getattr(state.account, "exp_level", 1) or 1)
-            level_row = self.data.level_row(level)
-            guest = level_row.i("GuestOrderValue", 10) if level_row else 10
-            cash, exp = max(1, guest * 2), max(1, guest)
-
-        record = state.home.data.setdefault("PeopleOrders", {}).setdefault(str(order), {})
-        record.update({"Completed": True, "Cash": cash, "Exp": exp,
-                       "Good": good_name, "Amount": amount})
-        self.earn_cash(state, cash)
-        self.earn_exp(state, exp)
+        object_id = self.arg(0, 0)
+        level = int(getattr(state.account, "exp_level", 1) or 1)
+        if not People.unlocked(level):
+            state.save()
+            return False
+        person = People.person_by_id(state.home.data, object_id)
+        if person is None:
+            cash, exp = People.guest_reward(level)
+            self.earn_cash(state, cash)
+            self.earn_exp(state, exp)
+            Achievements.record(state, "PeopleOrders")
+            logger.info(
+                f"[CMD] people order {object_id} -> guest reward "
+                f"cash {cash}, exp {exp}")
+            state.save()
+            return True
+        good, amount = People.order_of(person)
+        if good <= 0 or amount <= 0:
+            logger.info(f"[CMD] people order {object_id}: visitor has no order")
+            state.save()
+            return False
+        inventory = state.home.inventory
+        if not inventory.has(good, amount):
+            logger.info(
+                f"[CMD] people order {object_id} rejected: have "
+                f"{inventory.amount(good)}/{amount} of {good}")
+            state.save()
+            return False
+        cash, exp = People.reward_of(good, amount)
+        inventory.take(good, amount)
+        if cash:
+            self.earn_cash(state, cash)
+        if exp:
+            self.earn_exp(state, exp)
+        People.remove(state.home.data, person)
         Achievements.record(state, "PeopleOrders")
-        logger.info("[CMD] people order {} ({}) -> cash {}, exp {}".format(
-            order, good_name, cash, exp))
+        logger.info(
+            f"[CMD] people order {object_id} -> {good}x{amount} -> "
+            f"cash {cash}, exp {exp}")
         state.save()
         return True
 
