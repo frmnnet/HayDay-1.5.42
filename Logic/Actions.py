@@ -10,6 +10,8 @@ and are safe to replay on reconnect.
 """
 import time
 
+from Utils.Logging import logger
+
 TUTORIAL_TABLE = 36
 
 
@@ -125,33 +127,6 @@ def perform_action(cmd, state):
         cash, exp = max(1, guest * 2), max(1, guest)
         cmd.earn_cash(state, cash)
         cmd.earn_exp(state, exp)
-        return True
-    if action == "boat_order":
-        level = int(getattr(state.account, "exp_level", 1) or 1)
-        level_row = cmd.data.level_row(level)
-        low = level_row.i("MinBoatOrderValue", 0) if level_row else 0
-        high = level_row.i("MaxBoatOrderValue", 0) if level_row else 0
-        cash = (low + high) // 2 if high > low else 200
-        _record(state, "Boats", _f(cmd), Completed=True, Cash=cash)
-        cmd.earn_cash(state, cash)
-        return True
-    if action == "boat_crate":
-        level = int(getattr(state.account, "exp_level", 1) or 1)
-        level_row = cmd.data.level_row(level)
-        lo = level_row.i("MinCrateAmountInBoatOrder", 0) if level_row else 0
-        hi = level_row.i("MaxCrateAmountInBoatOrder", 0) if level_row else 0
-        _record(state, "Boats", _f(cmd, 1) or 0,
-                Crates=_f(cmd), MinCrates=lo, MaxCrates=hi)
-        return True
-    if action == "boat_speedup":
-        boat = cmd.data.row(58, 0)  # boats.csv
-        cost = boat.i("InstantComplete", 1) if boat else 1
-        if not cmd.spend_diamonds(state, max(1, cost)):
-            return False
-        _bucket(state, "Boats", {})["Ready"] = now
-        return True
-    if action == "boat_help":
-        _record(state, "Boats", _f(cmd), HelpRequested=True)
         return True
 
     # ---------------------------------------------------------------- #

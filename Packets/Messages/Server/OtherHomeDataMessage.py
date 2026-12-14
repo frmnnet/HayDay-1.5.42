@@ -40,6 +40,10 @@ class OtherHomeDataMessage(Writer):
                 RoadsideStand.ensure(
                     seller_state.home.data,
                     seller_state.account.exp_level)
+                # The visitor must see the farm's current boats, visitors and
+                # shared crates, not the state left by the last owner packet.
+                from Logic import HomeTimers
+                HomeTimers.sync(seller_state)
                 seller_state.save()
                 home_json = seller_state.home.to_json(
                     level=seller_state.account.exp_level)

@@ -40,6 +40,16 @@ class Device:
                 if (device.high_id, device.low_id) == key
             ]
 
+    @classmethod
+    def online_visitors_of(cls, high_id, low_id):
+        """Devices currently visiting the farm of ``(high_id, low_id)``."""
+        key = (int(high_id), int(low_id))
+        with cls._online_lock:
+            return [
+                device for device in cls._online
+                if getattr(device, "visiting_seller", None) == key
+            ]
+
     @property
     def account_id(self):
         if self.high_id is None or self.low_id is None:
@@ -53,6 +63,9 @@ class Device:
         from Utils.PacketCapture import record as capture_packet
         with self._send_lock:
             capture_packet("S2C", ID, data, version or 0)
+            if self.socket is None:
+                logger.info(f'[*] {ID} dropped (no socket)')
+                return
             payload = self.crypto.encrypt(data) if self.crypto else data
             packet = ID.to_bytes(2, 'big') + len(payload).to_bytes(3, 'big') + (version or 0).to_bytes(2, 'big') + payload
             self.socket.send(packet)

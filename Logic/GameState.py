@@ -126,6 +126,8 @@ class GameState:
         self.lock = threading.RLock()
         self._home_dirty = False
         self._account_dirty = False
+        self.home_sync_requested = False
+        self.reconnect_requested = False
         self._load()
 
     # -- loading ------------------------------------------------------------ #
@@ -187,6 +189,26 @@ class GameState:
             self._home_dirty = True
         if immediate:
             self.flush()
+
+    def request_home_sync(self):
+        """Ask the turn loop to re-send the home packet to the client.
+
+        The client drops a completed truck order locally (``LogicOrder::
+        setOrderCollected`` clears the slot) and generates its own order when
+        the cooldown ends.  Re-sending the authoritative board right after
+        the turn keeps the client from inventing orders the server cannot pay.
+        """
+        self.home_sync_requested = True
+
+    def request_reconnect(self):
+        """Ask the turn loop to force the client to reload its connection.
+
+        ``ClientOutOfSyncMessage`` (24119) makes the client call
+        ``GameMain::setToReconnect`` so it logs in again and reloads the
+        authoritative home.  Used when the server repaired the farm structure
+        (e.g. restored a missing dock/boat) while the client was online.
+        """
+        self.reconnect_requested = True
 
     # -- account resources -------------------------------------------------- #
     # Whitelist mirrors the columns in Utils.Database.ACCOUNT_COLUMNS: never

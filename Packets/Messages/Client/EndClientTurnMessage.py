@@ -1,13 +1,12 @@
+from Logic import Boat, HomeFields, HomeObjects
+from Logic.CommandFactory import COMMANDS
+from Logic.GameState import GameState
+from Logic.GameTime import now_seconds
+from Packets.Messages.Server.ClientOutOfSyncMessage import ClientOutOfSyncMessage
+from Packets.Messages.Server.EndClientTurnOkMessage import EndClientTurnOkMessage
+from Packets.Messages.Server.OwnHomeDataMessage import OwnHomeDataMessage
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Packets.Messages.Server.EndClientTurnOkMessage import EndClientTurnOkMessage
-from Packets.Messages.Server.ClientOutOfSyncMessage import ClientOutOfSyncMessage
-from Logic.CommandFactory import COMMANDS
-from Logic.Commands.LogicCommand import LogicCommand
-from Logic.GameState import GameState
-from Logic import HomeObjects
-from Logic import HomeFields
-from Logic.GameTime import now_seconds
 
 
 class EndClientTurnMessage(Reader):
@@ -63,11 +62,11 @@ class EndClientTurnMessage(Reader):
             self.subtick = r.readInt()
             count = r.readByte()
         except Exception as e:
-            logger.error("EndClientTurnMessage: frame decode error: {}".format(e))
+            logger.error(f"EndClientTurnMessage: frame decode error: {e}")
             return
         self.tick = self.subtick
         if count > self.MAX_COMMANDS:
-            self.decode_error = "invalid command count {}".format(count)
+            self.decode_error = f"invalid command count {count}"
             return
         self.count = count
 
@@ -80,29 +79,25 @@ class EndClientTurnMessage(Reader):
                 break
             handler = COMMANDS.get(cmd_type)
             if handler is None:
-                self.decode_error = "unknown command type {}".format(cmd_type)
+                self.decode_error = f"unknown command type {cmd_type}"
                 logger.warning(
-                    "EndClientTurn: unknown command type={} at byte {}; "
-                    "previous={}; remaining={}".format(
-                        cmd_type, r.tell() - 1,
-                        [c.NAME for c in self.commands[-3:]],
-                        bytes(r.buffer[r.tell() - 1:]).hex()))
+                    f"EndClientTurn: unknown command type={cmd_type} at byte {r.tell() - 1}; "
+                    f"previous={[c.NAME for c in self.commands[-3:]]}; remaining={bytes(r.buffer[r.tell() - 1:]).hex()}")
                 break
             cmd = handler()
             start = r.tell()
             try:
                 cmd.decode_fields(r, handler.FIELDS)
             except Exception as e:
-                self.decode_error = "command type {}: {}".format(cmd_type, e)
-                logger.error("EndClientTurnMessage: decode error type={}: {}".format(cmd_type, e))
+                self.decode_error = f"command type {cmd_type}: {e}"
+                logger.error(f"EndClientTurnMessage: decode error type={cmd_type}: {e}")
                 break
             cmd.payload = bytes(r.buffer[start:r.tell()])
             cmd.raw = cmd.payload.hex()
             self.commands.append(cmd)
 
         if self.decode_error is None and len(self.commands) != count:
-            self.decode_error = "expected {} commands, decoded {}".format(
-                count, len(self.commands))
+            self.decode_error = f"expected {count} commands, decoded {len(self.commands)}"
         self._decode_tick_streams(r)
 
     def _decode_tick_streams(self, r):
@@ -123,7 +118,7 @@ class EndClientTurnMessage(Reader):
             for _ in range(count):
                 size = r.readInt()
                 if size < 0 or r.tell() + size > len(r.buffer):
-                    raise ValueError("bad tick stream length %s" % size)
+                    raise ValueError(f"bad tick stream length {size}")
                 streams.append(bytes(r.buffer[r.tell():r.tell() + size]))
                 r.seek(size, 1)
             if r.tell() != len(r.buffer):
@@ -138,8 +133,7 @@ class EndClientTurnMessage(Reader):
             # Command payloads have no length prefix, so parsing one command
             # incorrectly makes every later byte ambiguous.  Never execute a
             # partial turn; ask the client to reload its authoritative state.
-            logger.error("[!] EndClientTurn decode failed: {}".format(
-                self.decode_error))
+            logger.error(f"[!] EndClientTurn decode failed: {self.decode_error}")
             ClientOutOfSyncMessage(self.device).Send()
             return
         # One lock per account: a reconnecting client can have two threads
@@ -153,26 +147,41 @@ class EndClientTurnMessage(Reader):
             # field.
             HomeFields.advance(
                 state.home.data, state.home.fields, now=now_seconds())
+            # The boat leaves on an absolute deadline and its next order is
+            # authored server-side.  Advance it before the commands run so a
+            # turn never charges a crate against an order the player can no
+            # longer see; a reload hands the client the authoritative boat.
+            boat_before = (Boat.boat(state.home.data) or {}).get("State")
+            boat_now = Boat.sync(state)
+            if (boat_before is None) != (boat_now is None):
+                # The boat appeared or disappeared (dock/boat repaired or the
+                # Boat feature locked again): make the client reconnect and
+                # reload the authoritative home.
+                state.request_reconnect()
+            elif boat_now is not None and boat_now.get("State") != boat_before:
+                state.request_home_sync()
             observed_ids = []
             for command in self.commands:
                 indexes = self.OBJECT_ID_FIELDS.get(command.NAME, ())
                 for index in indexes:
                     observed_ids.append(command.arg(index, 0))
-            for cmd in self.commands:
+            for command in self.commands:
                 try:
                     # A Buy command earlier in this same turn creates the
                     # object referenced by a later Move/Plant command.  Bind
                     # the complete new-object batch after all creators ran
                     # and before the first command that addresses one.
-                    if cmd.NAME not in self.CREATE_OBJECT_COMMANDS:
+                    if command.NAME not in self.CREATE_OBJECT_COMMANDS:
                         HomeObjects.reconcile_runtime_ids(
                             state.home.data, observed_ids)
-                    cmd.execute(state)
+                    # Bind the handler first; this is the command object's
+                    # LogicCommand.execute override, not a DB cursor.
+                    handler = command.execute
+                    handler(state)
                 except Exception as e:
-                    logger.info("[!] execute error {}: {}".format(cmd.NAME, e))
+                    logger.info(f"[!] execute error {command.NAME}: {e}")
             if self.tick_byte_streams:
-                logger.info("[*] EndClientTurn got {} tick byte stream(s)".format(
-                    len(self.tick_byte_streams)))
+                logger.info(f"[*] EndClientTurn got {len(self.tick_byte_streams)} tick byte stream(s)")
             state.save()
             # The acknowledgement is the client's commit signal.  Persist the
             # whole turn before sending it; otherwise a failed SQLite write
@@ -183,3 +192,13 @@ class EndClientTurnMessage(Reader):
                 ClientOutOfSyncMessage(self.device).Send()
                 return
         EndClientTurnOkMessage(self.device).Send()
+        if getattr(state, "reconnect_requested", False):
+            state.reconnect_requested = False
+            ClientOutOfSyncMessage(self.device).Send()
+            return
+        # A command that changed the order board / visitors / boat crates asks
+        # for a fresh home snapshot: the client clears a completed order slot
+        # locally and would otherwise invent the replacement order itself.
+        if getattr(state, "home_sync_requested", False):
+            state.home_sync_requested = False
+            OwnHomeDataMessage(self.device).Send()

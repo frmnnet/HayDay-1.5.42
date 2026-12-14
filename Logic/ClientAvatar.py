@@ -1,5 +1,8 @@
-from Logic.GameData import BITLIST_TABLES, TUTORIAL_TABLE
-from Logic.Expansions import EXPANSION_TABLE, bit_words as expansion_bit_words
+from Logic.Expansions import EXPANSION_TABLE
+from Logic.Expansions import bit_words as expansion_bit_words
+from Logic.GameData import BITLIST_TABLES, TABLE_IDS, TUTORIAL_TABLE
+
+PREDEFINED_ORDER_TABLE = TABLE_IDS["predefined_orders"]
 
 
 class LogicClientAvatar:
@@ -133,6 +136,22 @@ class LogicClientAvatar:
                     getattr(home, "data", None) if home is not None else None,
                     n,
                 )
+            elif tid == PREDEFINED_ORDER_TABLE:
+                # These bits are the "predefined order already used" flags
+                # of ``LogicOrderTable::generateOrder`` (one per row of
+                # predefined_orders.csv).  Mirror the farm's journal so a
+                # client-side regeneration replays the same scripted orders
+                # instead of starting again at row A.
+                home = getattr(self.state, "home", None) if self.state else None
+                data = getattr(home, "data", None) if home is not None else None
+                used = (data or {}).get("PredefinedOrders") or []
+                for instance in used if isinstance(used, list) else ():
+                    try:
+                        instance = int(instance)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= instance < n:
+                        words[instance >> 5] |= 1 << (instance & 31)
             else:
                 # LogicInventory::isUnlocked() reads these bit lists -- NOT
                 # the UnlockLevel column alone.  Leaving them empty makes the
@@ -153,5 +172,25 @@ class LogicClientAvatar:
         w.writeString(name)  # name
         w.writeInt(0)  # mail
         w.writeInt(0)  # new shop items
-        w.writeInt(0)  # shared boat crates
+        # ``LogicSharedBoatCrate::encode``: crate index, order expiry, then
+        # an optional ``LogicLong`` helper id.  The owner avatar carries these
+        # so friend-helped crates survive a reload; they are not in the home
+        # JSON (``LogicClientAvatar::saveOffline`` only saves inventory/shop).
+        home = getattr(self.state, "home", None) if self.state else None
+        shared = []
+        if home is not None:
+            from Logic import Boat
+            shared = Boat.shared_crates(home.data)
+        w.writeInt(len(shared))
+        for entry in shared:
+            if not isinstance(entry, dict):
+                continue
+            w.writeInt(int(entry.get("CrateIndex") or 0))
+            w.writeInt(int(entry.get("ExpireAt") or 0))
+            helper = entry.get("CompletedBy")
+            if isinstance(helper, (list, tuple)) and len(helper) >= 2:
+                w.writeBoolean(True)
+                w.writeLong(int(helper[0]), int(helper[1]))
+            else:
+                w.writeBoolean(False)
 

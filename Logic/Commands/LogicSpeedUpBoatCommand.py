@@ -1,36 +1,38 @@
+from Logic import Boat
+from Logic.Commands.LogicCommand import LogicCommand
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
 
 
 class LogicSpeedUpBoatCommand(LogicCommand):
-    """Speed up the boat with diamonds.
+    """Skip the boat's ETA with diamonds (no payload fields).
 
-    Args (best guess): diamond_cost
+    ``LogicSpeedUpBoatCommand::canExecute`` allows the speed-up whenever the
+    boat is not at the dock and is not already speeded up, and
+    ``LogicBoat::getSpeedUpPrice`` is the level's flat ``OrderSpeedUpPrice``.
     """
 
     NAME = "LogicSpeedUpBoatCommand"
     TYPE = 58
     FIELDS = ['tick']
-    DEFAULT_COST = 5
 
     def execute(self, state):
-        boats = state.home.data.get("Boats", {})
-        active = boats.get("active") if isinstance(boats, dict) else None
-        if not isinstance(active, dict) or active.get("Completed"):
-            logger.info("[CMD] speed up boat: no active boat")
+        level = int(getattr(state.account, "exp_level", 1) or 1)
+        entry = Boat.boat(state.home.data)
+        if entry is None or Boat.at_dock(entry):
+            logger.info("[CMD] speed up boat: no boat on the way")
             state.save()
             return False
-        cost = self.DEFAULT_COST
+        cost = Boat.speed_up_price(level)
         if not self.spend_diamonds(state, cost):
             state.save()
             return False
-        active["Ready"] = self.now
-        active["SpeededUp"] = True
-        logger.info("[CMD] speed up boat for {} diamonds".format(cost))
+        Boat.speed_up(state, self.now)
+        state.request_home_sync()
+        logger.info(f"[CMD] speed up boat for {cost} diamonds")
         state.save()
         return True
+
     def decode(self):
-        """Parse the real binary payload layout (see command_formats.json)."""
         if self.payload:
             self.decode_fields(Reader(self.payload), self.FIELDS)

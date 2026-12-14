@@ -15,8 +15,19 @@ def sync(state, now=None, spawn_mystery=False):
     level = int(getattr(state.account, "exp_level", 1) or 1)
 
     from Logic import (
-        Achievements, Forests, FruitTrees, HomeAnimals, HomeBuildings,
-        HomeFields, MysteryBoxes, Pets, RoadsideStand, Storage, TruckOrders,
+        Achievements,
+        Boat,
+        Forests,
+        FruitTrees,
+        HomeAnimals,
+        HomeBuildings,
+        HomeFields,
+        MysteryBoxes,
+        People,
+        Pets,
+        RoadsideStand,
+        Storage,
+        TruckOrders,
     )
 
     grown = HomeFields.advance(data, state.home.fields, now=now)
@@ -29,6 +40,8 @@ def sync(state, now=None, spawn_mystery=False):
     HomeAnimals.sync_from_metadata(data, now)
     HomeBuildings.sync_timers(data, now)
     TruckOrders.normalize(data, level)
+    People.ensure(data, level, now)
+    Boat.sync(state, now)
     Pets.sync(data, now)
     FruitTrees.sync(data, now)
     Forests.sync(data, now)
