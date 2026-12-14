@@ -1,6 +1,8 @@
+from Logic import Friends
+from Logic.GameState import GameState
+from Packets.Messages.Server.FollowerCountMessage import FollowerCountMessage
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Packets.Messages.Server.FollowerCountMessage import FollowerCountMessage
 
 
 class GetFollowerCountMessage(Reader):
@@ -22,10 +24,14 @@ class GetFollowerCountMessage(Reader):
         try:
             self.high = self.readInt()
             self.low = self.readInt()
-        except Exception as exc:
+        except (EOFError, ValueError, TypeError, IndexError) as exc:
             logger.info("[MSG] GetFollowerCount decode: {}".format(exc))
 
     def process(self):
-        # This private server has no social graph; report zero followers for
-        # the requested avatar.
-        FollowerCountMessage(self.device, 0, self.high, self.low).Send()
+        state = GameState.for_device(self.device)
+        if (int(self.high), int(self.low)) == state.key:
+            count = len(Friends.followers(state))
+        else:
+            count = Friends.follower_count_for(self.high, self.low)
+        FollowerCountMessage(
+            self.device, count, self.high, self.low).Send()
