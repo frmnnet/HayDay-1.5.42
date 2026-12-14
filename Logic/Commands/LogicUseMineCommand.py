@@ -16,7 +16,7 @@ class LogicUseMineCommand(LogicCommand):
     TYPE = 64
     FIELDS = ['int', 'tick']
     def execute(self, state):
-        mine = self.data_row(self.f0)
+        mine = self.data_row(self.arg(0, 0))
         if mine is None:
             mine = self.data.row(63, 1)
         hits = max(1, mine.i("NumOres", 1) if mine is not None else 1)
@@ -49,6 +49,8 @@ class LogicUseMineCommand(LogicCommand):
                 self.earn_exp(state, exp)
             Achievements.record(
                 state, "CollectMineGood", action_data=row.s("Name"))
+            Achievements.add_goods_list(
+                state.home.data, "MineProducts", row)
         logger.info("[CMD] use mine -> {} hits".format(hits))
         state.save()
         return True

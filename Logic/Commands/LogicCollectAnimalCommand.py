@@ -1,7 +1,7 @@
+from Logic import Achievements, HomeAnimals, Storage
+from Logic.Commands.LogicCommand import LogicCommand
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
-from Logic import Achievements, HomeAnimals, Storage
 
 
 class LogicCollectAnimalCommand(LogicCommand):
@@ -20,7 +20,7 @@ class LogicCollectAnimalCommand(LogicCommand):
         key = str(target)
         entry = HomeAnimals.entry_for(state.home.data, target)
         if entry is None:
-            logger.info("[CMD] collect animal {}: not ready".format(key))
+            logger.info(f"[CMD] collect animal {key}: not ready")
             state.save()
             return False
         row = self.data_row(entry.get("ID"))
@@ -28,13 +28,13 @@ class LogicCollectAnimalCommand(LogicCommand):
         if product is None:
             product = self.arg(1, 0)
         if product and not Storage.can_store(state.home.data, product, 1):
-            logger.info("[CMD] collect animal {}: barn full for {}".format(
-                key, product))
+            logger.info(
+                f"[CMD] collect animal {key}: barn full for {product}")
             state.save()
             return False
         entry = HomeAnimals.collect(state.home.data, target, self.now)
         if entry is None:
-            logger.info("[CMD] collect animal {}: not ready".format(key))
+            logger.info(f"[CMD] collect animal {key}: not ready")
             state.save()
             return False
         if product:
@@ -48,8 +48,10 @@ class LogicCollectAnimalCommand(LogicCommand):
             Achievements.record(
                 state, "CollectAnimalProduct",
                 action_data=product_row.s("Name"), now=self.now)
-        logger.info("[CMD] collect animal {} -> product {} (+{} exp)".format(
-            key, product, exp))
+            Achievements.add_goods_list(
+                state.home.data, "CreatedAnimalProducts", product_row)
+        logger.info(
+            f"[CMD] collect animal {key} -> product {product} (+{exp} exp)")
         state.save()
         return True
 

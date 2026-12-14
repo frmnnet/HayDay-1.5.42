@@ -14,9 +14,8 @@ observed by the client.
 """
 import time
 
-from Logic.GameTime import seconds_to_ticks
 from Logic.GameData import TABLE_IDS
-
+from Logic.GameTime import seconds_to_ticks
 
 TABLE_ID = TABLE_IDS["achievements"]
 HOUSE_TABLE = TABLE_IDS["houses"]
@@ -229,6 +228,7 @@ def normalize(state):
             )
         data[INITIALIZED_KEY] = True
     sync_time_lists(data)
+    sync_goods_lists(data)
     update_house_rank(state)
 
 
@@ -243,31 +243,40 @@ def _timed_window_seconds(action):
     return max(windows) if windows else 0
 
 
-def _event_count(data, action, now=None):
+def _event_count(data, action, now=None, minutes=None):
+    """Timed events still inside the window.
+
+    ``minutes`` is the achievement row's own ``MinutesLimit``; the client
+    counts each tier inside its own window, so claimability must use the
+    same one.  The list is never trimmed here: a narrower window must not
+    drop events a wider tier still needs.
+    """
     now = int(time.time()) if now is None else int(now)
-    seconds = _timed_window_seconds(action)
+    if minutes is None:
+        seconds = _timed_window_seconds(action)
+    else:
+        seconds = max(0, int(minutes or 0)) * 60
     if seconds <= 0:
         return 0
     cutoff = now - seconds
     values = _events(data).get(_metric(action), [])
     if not isinstance(values, list):
         return 0
-    kept = []
+    count = 0
     for value in values:
         try:
             value = int(value)
         except (TypeError, ValueError):
             continue
         if value >= cutoff:
-            kept.append(value)
-    values[:] = sorted(kept)
-    return len(values)
+            count += 1
+    return count
 
 
-def progress_for(state, action, action_data="", now=None):
+def progress_for(state, action, action_data="", now=None, minutes=None):
     data = state.home.data
     if action in TIMED_ACTIONS:
-        return _event_count(data, action, now)
+        return _event_count(data, action, now, minutes)
     progress = _progress(data)
     data_key = _metric(action, action_data)
     if data_key in progress:
@@ -320,13 +329,74 @@ def set_progress(state, action, value, action_data=""):
     state.save()
 
 
+# The client reads three achievement counters from its own
+# ``LogicInventoryGoodsList`` members instead of table-19 money counters
+# (see ``LogicGameMode::getSpecialEventDoneCount``): animal products, mine
+# goods and smelter goods are counted by a per-good array that is reloaded
+# from the home JSON.  Those arrays must be written here or the client
+# always shows 0 for these achievements.
+GOODS_LISTS = {
+    "CreatedAnimalProducts": "animal_goods",
+    "MineProducts": "mine_goods",
+    "SmelterProducts": "smelter_goods",
+}
+GOODS_LIST_ACTIONS = {
+    "CreatedAnimalProducts": "CollectAnimalProduct",
+    "MineProducts": "CollectMineGood",
+}
+
+
+def add_goods_list(data, key, row, amount=1):
+    """Count one collected good in the client's goods-list array.
+
+    The array is indexed by ``GlobalID::getInstanceID`` (global id % 100000)
+    and has one entry per data-table row, which is what
+    ``LogicInventoryGoodsList::load`` expects.
+    """
+    from Logic.GameData import GameData
+    table = GOODS_LISTS.get(key)
+    if table is None or row is None:
+        return
+    size = len(GameData.instance().rows(TABLE_IDS[table]))
+    values = data.get(key)
+    if not isinstance(values, list) or len(values) != size:
+        values = [0] * size
+        data[key] = values
+    index = int(row.global_id) % 100000
+    if 0 <= index < size:
+        values[index] = max(0, int(values[index] or 0)) + int(amount or 0)
+
+
+def sync_goods_lists(data):
+    """Ensure the per-good arrays exist and backfill them from progress."""
+    from Logic.GameData import GameData
+    progress = _progress(data)
+    for key, table in GOODS_LISTS.items():
+        rows = GameData.instance().rows(TABLE_IDS[table])
+        values = data.get(key)
+        if not isinstance(values, list) or len(values) != len(rows):
+            values = [0] * len(rows)
+            data[key] = values
+        action = GOODS_LIST_ACTIONS.get(key)
+        if action is None:
+            continue
+        for index, row in enumerate(rows):
+            stored = progress.get(_metric(action, row.s("Name")), 0)
+            try:
+                stored = max(0, int(stored or 0))
+            except (TypeError, ValueError):
+                stored = 0
+            values[index] = max(int(values[index] or 0), stored)
+
+
 def _row_status(data, row, now=None):
     achievement_id = row.global_id
     if is_claimed(data, achievement_id):
         return STATE_CLAIMED
     return STATE_CLAIMABLE \
         if progress_for(
-            _StateProxy(data), row.s("Action"), _action_data(row), now
+            _StateProxy(data), row.s("Action"), _action_data(row), now,
+            minutes=row.i("MinutesLimit", 0)
         ) >= max(1, row.i("ActionCount", 1)) else STATE_LOCKED
 
 
@@ -368,7 +438,6 @@ def _row_by_id(achievement_id):
 
 def money_resource_pairs(state):
     """Counters read by LogicGameMode::getSpecialEventDoneCount."""
-    data = state.home.data
     pairs = []
     for action, counter_name in MONEY_COUNTERS.items():
         value = progress_for(state, action)

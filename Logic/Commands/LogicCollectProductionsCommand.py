@@ -16,7 +16,7 @@ class LogicCollectProductionsCommand(LogicCommand):
 
     def execute(self, state):
         # Real layout: f0 = building object id.
-        building = self.f0
+        building = self.arg(0, 0)
         _idx, entry = HomeObjects.find_by_runtime_id(
             state.home.data, building)
         if entry is None or HomeObjects.object_type(entry) != 6:
@@ -47,6 +47,8 @@ class LogicCollectProductionsCommand(LogicCommand):
             self.give(state, production.good, units)
             if int(production.good) // 100000 == 65:
                 Achievements.record(state, "CollectFromSmelter")
+                Achievements.add_goods_list(
+                    state.home.data, "SmelterProducts", row)
         else:
             row = None
         exp = row.i("ExpCollect", 0) if row is not None else 2
