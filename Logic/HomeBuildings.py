@@ -76,9 +76,18 @@ def normalize_upgrades(data):
     records = data.get("BuildingUpgrades", {})
     if not isinstance(records, dict):
         return
-    # Upgrade records used to be keyed by load-scoped runtime ids.  Move them
-    # to the stable data id before repairing the old Level/Rank mismatch.
+    objects = data.get("Objects", [])
+    stable_keys = {
+        str(entry.get("ID"))
+        for entry in objects
+        if isinstance(entry, dict)
+    }
+    # Upgrade records used to be keyed by load-scoped runtime ids.  Move only
+    # keys that are not already a stable object id: re-mapping stable ids on
+    # every load shuffled records between machines.
     for old_key in list(records.keys()):
+        if old_key in stable_keys:
+            continue
         try:
             runtime_id = int(old_key)
         except (TypeError, ValueError):
@@ -93,7 +102,7 @@ def normalize_upgrades(data):
         target = records.setdefault(stable_key, {})
         if isinstance(record, dict) and isinstance(target, dict):
             target.update(record)
-    for entry in data.get("Objects", []):
+    for entry in objects:
         if not isinstance(entry, dict):
             continue
         key = str(entry.get("ID", ""))
@@ -108,6 +117,8 @@ def normalize_upgrades(data):
         if level == 1 and rank <= 1:
             entry["Rank"] = 2
             record["Level"] = 2
+        elif rank > 1:
+            record["Level"] = rank
 
 
 def target_data_for(entry):
@@ -149,8 +160,11 @@ def completed_from(data, construction_runtime_id):
     for entry in data.get("Objects", []):
         if not isinstance(entry, dict):
             continue
+        value = entry.get("_CompletedFrom")
+        if value is None:
+            continue
         try:
-            if int(entry.get("_CompletedFrom")) == wanted:
+            if int(value) == wanted:
                 return entry
         except (TypeError, ValueError):
             continue

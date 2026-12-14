@@ -28,11 +28,9 @@ class LogicUpgradeBuildingCommand(LogicCommand):
         if not isinstance(record, dict):
             record = {"Level": int(record or 0)}
             upgrades[key] = record
-        current = max(
-            1,
-            int(entry.get("Rank", 0) or 0),
-            int(record.get("Level", 0) or 0),
-        )
+        # The placed object's Rank is authoritative; stale BuildingUpgrades
+        # records must not block or skip a machine's next rank.
+        current = max(1, int(entry.get("Rank", 0) or 0))
         sources = [row.values] + list(row.subs)
         if current >= len(sources):
             logger.info("[CMD] upgrade building {}: already maximum".format(
@@ -52,7 +50,8 @@ class LogicUpgradeBuildingCommand(LogicCommand):
                 tools.append(item.global_id)
 
         if price > 0:
-            if not self.spend_cash(state, price):
+            # LogicInventory::hasEnoughDiamonds/spendDiamonds for building rank-up.
+            if not self.spend_diamonds(state, price):
                 state.save()
                 return False
         elif tools:
