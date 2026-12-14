@@ -1,14 +1,22 @@
+from typing import Literal
+
+
 class Writer:
 
-    def __init__(self, device, endian: str = 'big'):
+    def __init__(self, device, endian: Literal['big', 'little'] = 'big'):
         self.buffer = b''
-        self.endian = endian
+        self.endian: Literal['big', 'little'] = endian
+        self.device = device
+        self.id = 0
 
     def writeByte(self, data):
         self.writeInt(data, 1)
 
     def writeInt(self, data, length=4):
-        self.buffer += data.to_bytes(length, 'big')
+        value = int(data)
+        # Some message fields are signed (e.g. the -1 diamond price in
+        # HelpWithBoatOrderResponseMessage); write the two's complement.
+        self.buffer += value.to_bytes(length, 'big', signed=value < 0)
 
     def writeUInteger(self, integer: int, length: int = 1):
         self.buffer += integer.to_bytes(length, self.endian, signed=False)
@@ -59,14 +67,14 @@ class Writer:
 
             self.buffer += bytes.fromhex(''.join(data.split()).replace('-', ''))
 
+    def encode(self):
+        """Subclasses serialize their payload into ``self.buffer``."""
+
     def Send(self):
 
         self.encode()
-        if hasattr(self, 'version'):
-            self.device.SendData(self.id, self.buffer, self.version)
-
-        else:
-            self.device.SendData(self.id, self.buffer)
+        self.device.SendData(self.id, self.buffer,
+                             getattr(self, 'version', None))
             
     def writeDataReference(self, x, y):
         self.writeVint(x)

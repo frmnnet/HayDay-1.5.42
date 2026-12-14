@@ -3,3 +3,10 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+haydaypatched_extracted/
+logs/
+tools/
+captures/
+config.json
+*.db*
+backups/
