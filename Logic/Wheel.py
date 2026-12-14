@@ -1,6 +1,7 @@
 """The truck wheel of fortune backed by ``wheel_cars.csv``."""
-import random
-from Logic.GameData import GameData, TABLE_IDS, GOODS_TABLES
+import time
+
+from Logic.GameData import GOODS_TABLES, TABLE_IDS, GameData
 
 WHEEL_TABLE = TABLE_IDS["wheel_cars"]
 WHEEL_ID = WHEEL_TABLE * 100000
@@ -71,7 +72,7 @@ def _randomize_prizes(entry, level):
         prize_ids[free_slot] = FREE_SPIN
 
     for index, prize in enumerate(prize_ids):
-        entry["WheelPrize{}".format(index)] = int(prize)
+        entry[f"WheelPrize{index}"] = int(prize)
     entry["NumWheelPrizes"] = slots
     return prize_ids
 
@@ -115,14 +116,18 @@ def ensure(data, level=1):
     if int(entry.get("NumWheelPrizes", 0) or 0) != _config().i(
             "WheelNumSlots", 12):
         _randomize_prizes(entry, int(level or 1))
+    # The client's own ``dailyReset`` compares its save-local day index (0 on
+    # a fresh install), so it never refills.  One free spin per *server* day
+    # is applied here instead of on every few-minute timer pass.
+    ensure_day(entry, int(level or 1))
     return entry
 
 
 def reset_daily(entry, day_index, level):
-    """Apply ``LogicSpinWheelCar::dailyReset``."""
-    if int(entry.get("LastInitDayIndex", -1) or -1) == int(day_index):
+    """Apply ``LogicSpinWheelCar::dailyReset`` for one server day."""
+    if int(entry.get("_ServerDay", -1) or -1) == int(day_index):
         return False
-    entry["LastInitDayIndex"] = int(day_index)
+    entry["_ServerDay"] = int(day_index)
     entry["NumSpins"] = 1
     entry["JackpotCount"] = 0
     entry["BoughtSpins"] = 0
@@ -132,11 +137,12 @@ def reset_daily(entry, day_index, level):
     return True
 
 
-def ensure_day(entry, day_index, level):
+def ensure_day(entry, level, now=None):
+    """Daily reset keyed on the server's UTC day, never the client's index."""
     if entry is None:
         return
-    if int(entry.get("LastInitDayIndex", 0) or 0) != int(day_index):
-        reset_daily(entry, day_index, level)
+    now = int(time.time()) if now is None else int(now)
+    reset_daily(entry, now // 86400, int(level or 1))
 
 
 def open_wheel(entry):
@@ -148,7 +154,7 @@ def close_wheel(entry):
 
 
 def prepare_spin(entry, day_index, prize_type, data_id, count, velocity):
-    """Store the client-selected prize without granting it yet."""
+    """Store the client-selected prize after checking it is on the wheel."""
     prize_type = int(prize_type)
     data_id = int(data_id)
     count = int(count)
@@ -159,11 +165,13 @@ def prepare_spin(entry, day_index, prize_type, data_id, count, velocity):
     if available <= 0 and bought <= 0:
         return False
     if prize_type == 1:
-        # The client maintains the animated slot ordering locally and may
-        # finish on a valid randomized item that is not one of the snapshot
-        # ids saved in ``WheelPrizeN``.  Validate the resource itself instead
-        # of rejecting an otherwise valid completed spin.
         if data_id <= 0 or GameData.instance().row_for(data_id) is None:
+            return False
+        # Only the prizes the server put on this wheel may be won.
+        slots = max(0, int(entry.get("NumWheelPrizes", 0) or 0))
+        prizes = {int(entry.get(f"WheelPrize{i}", 0) or 0)
+                  for i in range(slots)}
+        if prizes and data_id not in prizes:
             return False
     if available > 0:
         entry["NumSpins"] = available - 1
@@ -192,6 +200,8 @@ def jackpot_cash(entry, state):
 
 def grant_pending(command, state):
     entry = ensure(state.home.data, state.account.exp_level)
+    if entry is None:
+        return None
     prize_type = int(entry.get("PrizeType", 0) or 0)
     data_id = int(entry.get("PrizeGlobalID", 0) or 0)
     count = int(entry.get("PrizeCount", 0) or 0)
@@ -219,7 +229,11 @@ def grant_pending(command, state):
     entry["PrizeGlobalID"] = 0
     entry["PrizeCount"] = 0
     entry["State"] = STATE_IDLE
-    today = int(entry.get("LastSpinDayIndex", 0) or 0)
+    # Consecutive *days* on the server's clock: the client sends its own
+    # save-local day index (0 on a fresh install), so comparing that index
+    # with itself never advanced the streak and left the three
+    # ``SpinTheWheel`` achievements stuck at 0.
+    today = int(time.time()) // 86400
     last_day = int(entry.get("_ServerLastSpinDay", 0) or 0)
     if today != last_day:
         consecutive = int(entry.get("ConsecutiveSpinDays", 0) or 0)

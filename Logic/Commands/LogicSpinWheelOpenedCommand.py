@@ -1,26 +1,26 @@
-from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
 from Logic import Wheel
+from Logic.Commands.LogicCommand import LogicCommand
+from Utils.Reader import Reader
 
 
 class LogicSpinWheelOpenedCommand(LogicCommand):
-    """Handler for LogicSpinWheelOpenedCommand."""
+    """The wheel panel opened: refresh the daily state and open it."""
 
     NAME = "LogicSpinWheelOpenedCommand"
     TYPE = 83
-    ACTION = "wheel_open"
     FIELDS = ['int', 'tick']
 
     def execute(self, state):
-        entry = Wheel.ensure(state.home.data, state.account.exp_level)
+        level = state.account.exp_level
+        entry = Wheel.ensure(state.home.data, level)
         if entry is None:
             state.save()
             return False
-        Wheel.ensure_day(entry, self.f0, state.account.exp_level)
+        Wheel.ensure_day(entry, level, self.now)
         Wheel.open_wheel(entry)
         state.save()
         return True
+
     def decode(self):
-        """Parse the real binary payload layout (see command_formats.json)."""
         if self.payload:
             self.decode_fields(Reader(self.payload), self.FIELDS)

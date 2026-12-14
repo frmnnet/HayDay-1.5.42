@@ -1,6 +1,6 @@
-from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
 from Logic import Wheel
+from Logic.Commands.LogicCommand import LogicCommand
+from Utils.Reader import Reader
 
 
 class LogicSpinWheelClosedCommand(LogicCommand):
