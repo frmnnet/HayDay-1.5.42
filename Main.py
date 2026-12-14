@@ -37,7 +37,8 @@ class ClientThread(Thread):
         self.client = client
         self.device = Device(self.client)
 
-    def recvall(self, size, timeout=5.0):
+    def recvall(self, size, timeout=None):
+        """Read exactly ``size`` bytes; ``timeout=None`` blocks."""
         data = []
         while size > 0:
             self.client.settimeout(timeout)
@@ -66,11 +67,11 @@ class ClientThread(Thread):
 
     def loop(self):
         while True:
-            header   = self.recvall(7, None)
+            header   = self.recvall(7)
             packetid = int.from_bytes(header[:2], 'big')
             length   = int.from_bytes(header[2:5], 'big')
             version  = int.from_bytes(header[5:], 'big')
-            data     = self.recvall(length)
+            data     = self.recvall(length, 5.0)
 
             if len(header) >= 7:
                 if length == len(data):
@@ -140,7 +141,7 @@ class EnvHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *a):
+    def log_message(self, format, *args):  # noqa: A002 - base class signature
         pass
 
 

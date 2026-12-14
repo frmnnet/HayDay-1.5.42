@@ -2,7 +2,7 @@ import importlib
 import os
 import pkgutil
 
-from Packets.Messages import Client as _client_pkg
+import Packets.Messages.Client as _client_pkg
 
 availablePackets = {}
 

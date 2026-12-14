@@ -2,8 +2,8 @@ import copy
 import json
 from pathlib import Path
 
-from Utils.Logging import logger
 from Logic.GameData import TABLE_IDS
+from Utils.Logging import logger
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_HOME = BASE_DIR / "JSON" / "home.json"
@@ -27,8 +27,11 @@ def _legacy_id(entry):
     """
     if not isinstance(entry, dict):
         return None
+    raw_id = entry.get("ID")
+    if raw_id is None:
+        return None
     try:
-        oid = int(entry.get("ID"))
+        oid = int(raw_id)
     except (TypeError, ValueError):
         return None
     return LEGACY_OBJECT_IDS.get(oid)
@@ -50,13 +53,16 @@ def _valid_object(entry):
     """
     if not isinstance(entry, dict):
         return False
+    raw_id = entry.get("ID")
+    if raw_id is None:
+        return False
     try:
-        oid = int(entry.get("ID"))
+        oid = int(raw_id)
     except (TypeError, ValueError):
         return False
     if not 1 <= oid <= 10000000:
         return False
-    from Logic.GameData import GameData, TABLES
+    from Logic.GameData import TABLES, GameData
     data = GameData.instance()
     tid, instance = divmod(oid, 100000)
     if tid not in TABLES:
@@ -150,8 +156,8 @@ class Home:
         self.load()
         self.apply_defaults(reset_runtime=True)
         # OOP views over the persisted dicts (shared, so mutations are saved)
-        from Logic.Inventory import Inventory
         from Logic.Fields import FieldManager
+        from Logic.Inventory import Inventory
         from Logic.Productions import ProductionManager
         self.inventory = Inventory(self.data.setdefault("Inventory", {}))
         from Logic.HomeFields import sync_manager
@@ -204,10 +210,10 @@ class Home:
         if reset_runtime:
             from Logic import HomeObjects
             HomeObjects.reset_runtime_ids(self.data)
-        from Logic.HomeAnimals import sync_from_metadata, sync_habitats
-        from Logic.HomeBuildings import sync_timers as sync_building_timers
-        from Logic.HomeBuildings import normalize_upgrades
         from Logic import Forests, FruitTrees, Pets, Storage
+        from Logic.HomeAnimals import sync_from_metadata, sync_habitats
+        from Logic.HomeBuildings import normalize_upgrades
+        from Logic.HomeBuildings import sync_timers as sync_building_timers
         from Logic.TruckOrders import normalize as normalize_truck_orders
         sync_building_timers(self.data)
         normalize_upgrades(self.data)
@@ -216,8 +222,8 @@ class Home:
         sync_from_metadata(self.data)
         normalize_truck_orders(self.data, level)
         # Rebuild OOP views so they point at the (possibly new) dicts.
-        from Logic.Inventory import Inventory
         from Logic.Fields import FieldManager
+        from Logic.Inventory import Inventory
         from Logic.Productions import ProductionManager
         self.inventory = Inventory(self.data.setdefault("Inventory", {}))
         self.inventory.prune_unknown(data)

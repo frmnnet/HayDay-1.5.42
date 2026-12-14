@@ -57,6 +57,11 @@ class LogicCommand:
     NAME = "LogicCommand"
     FIELDS = []
     ACTION = None  # generic action category (see Logic/Actions.py)
+    # Decoded payload fields.  ``__init__``/``decode_fields`` assign f0..fN per
+    # command; declaring the first few here keeps the zero defaults visible to
+    # type checkers as well (handlers read self.f0 ... self.f4).
+    f0 = f1 = f2 = f3 = f4 = 0
+    tick = 0
 
     def __init__(self, payload=b""):
         if payload is None:

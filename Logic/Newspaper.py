@@ -125,7 +125,8 @@ def _cache_compatible(entries):
         if not isinstance(entry, dict):
             return False
         try:
-            if int(entry.get("Slot")) < 0:
+            raw_slot = entry.get("Slot")
+            if raw_slot is None or int(raw_slot) < 0:
                 return False
             if entry.get("Synthetic"):
                 if int(entry.get("SellerLow") or 0) < SYNTHETIC_LOW_BASE:
@@ -252,7 +253,7 @@ def synthetic_home(ads):
             "Advertised": True,
         })
 
-    building = next((
+    building: dict | None = next((
         entry for entry in home.setdefault("Objects", [])
         if isinstance(entry, dict)
         and entry.get("ID") == RoadsideStand.SHOP_ID
@@ -402,10 +403,12 @@ def _buy_locked(state, seller, seller_high, seller_low, stand_index,
         if not isinstance(candidate, dict):
             continue
         try:
+            raw_slot = candidate.get("Slot")
             same_seller = (
                 int(candidate.get("SellerHigh") or 0) == seller_high
                 and int(candidate.get("SellerLow") or 0) == seller_low
-                and int(candidate.get("Slot")) == stand_index)
+                and raw_slot is not None
+                and int(raw_slot) == stand_index)
             same_kind = bool(candidate.get("Synthetic")) == (seller is None)
         except (TypeError, ValueError):
             continue
@@ -416,6 +419,7 @@ def _buy_locked(state, seller, seller_high, seller_low, stand_index,
     if ad is None:
         return False, _response(
             1, stand_index, data_id, amount, price, seller_high, seller_low)
+    assert ad_index is not None  # set together with ad above
     if not _validate(ad, data_id, amount, price):
         logger.info(
             "[NEWSPAPER] verification mismatch seller {}:{} stand {}"

@@ -43,8 +43,11 @@ def _ready_at(entry):
     """Return the persisted absolute crop deadline, if one exists."""
     if not isinstance(entry, dict):
         return None
+    value = entry.get("_ReadyAt")
+    if value is None:
+        return None
     try:
-        value = int(entry.get("_ReadyAt"))
+        value = int(value)
     except (TypeError, ValueError):
         return None
     return value if value > 0 else None
