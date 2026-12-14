@@ -1,7 +1,7 @@
+from Logic import HomeAnimals, HomeObjects
+from Logic.Commands.LogicCommand import LogicCommand
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
-from Logic import HomeObjects
 
 
 class LogicMoveObjectCommand(LogicCommand):
@@ -18,17 +18,21 @@ class LogicMoveObjectCommand(LogicCommand):
     FIELDS = ['int', 'int', 'int', 'tick']
 
     def execute(self, state):
-        obj = self.f0
-        entry = HomeObjects.move(state.home.data, obj, self.f1, self.f2)
+        obj = self.arg(0, 0)
+        entry = HomeObjects.move(state.home.data, obj, self.arg(1, 0),
+                                 self.arg(2, 0))
         if entry is None:
-            logger.info("[CMD] move object {}: no such runtime object".format(obj))
+            logger.info(f"[CMD] move object {obj}: no such runtime object")
             return False
+        if HomeObjects.object_type(entry) == HomeAnimals.HABITAT_TYPE:
+            # A fenced pasture keeps its animals on the farm grid.
+            HomeAnimals.move_with_habitat(
+                state.home.data, entry, self.arg(1, 0), self.arg(2, 0))
         logger.info(
-            "[CMD] move object runtime={} delta=({},{}) "
-            "accurate=({},{}) tile=({},{})".format(
-                obj, self.f1, self.f2,
-                entry.get("_AccurateX"), entry.get("_AccurateY"),
-                entry.get("X"), entry.get("Y")))
+            f"[CMD] move object runtime={obj} "
+            f"delta=({self.arg(1, 0)},{self.arg(2, 0)}) "
+            f"accurate=({entry.get('_AccurateX')},{entry.get('_AccurateY')}) "
+            f"tile=({entry.get('X')},{entry.get('Y')})")
         state.save()
         return True
 

@@ -1,6 +1,6 @@
-from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
 from Logic import HomeAnimals
+from Logic.Commands.LogicCommand import LogicCommand
+from Utils.Reader import Reader
 
 
 class LogicInstantCompleteAnimalCommand(LogicCommand):
@@ -11,7 +11,7 @@ class LogicInstantCompleteAnimalCommand(LogicCommand):
     FIELDS = ['int', 'tick']
 
     def execute(self, state):
-        animal = HomeAnimals.entry_for(state.home.data, self.f0)
+        animal = HomeAnimals.entry_for(state.home.data, self.arg(0, 0))
         if animal is None:
             state.save()
             return False
@@ -27,7 +27,7 @@ class LogicInstantCompleteAnimalCommand(LogicCommand):
         if not self.spend_diamonds(state, max(1, cost)):
             state.save()
             return False
-        HomeAnimals.instant(state.home.data, self.f0)
+        HomeAnimals.instant(state.home.data, self.arg(0, 0))
         state.save()
         return True
     def decode(self):

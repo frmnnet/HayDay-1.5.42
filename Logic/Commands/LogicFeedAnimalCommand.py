@@ -1,7 +1,7 @@
+from Logic import HomeAnimals
+from Logic.Commands.LogicCommand import LogicCommand
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
-from Logic import HomeAnimals
 
 
 class LogicFeedAnimalCommand(LogicCommand):

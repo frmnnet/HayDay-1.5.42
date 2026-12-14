@@ -17,7 +17,7 @@ class LogicBuyAnimalCommand(LogicCommand):
     FIELDS = ['int', 'int', 'int', 'int', 'bool', 'tick']
 
     def execute(self, state):
-        animal_id = self.f0
+        animal_id = self.arg(0, 0)
         row = self.data_row(animal_id)
         if row is None:
             logger.info("[CMD] buy animal {}: unknown data id".format(animal_id))
@@ -45,13 +45,13 @@ class LogicBuyAnimalCommand(LogicCommand):
 
         if int(animal_id) // 100000 == 78:
             Pets.add(
-                state.home.data, animal_id, self.f1, self.f2,
-                habitat_id=self.f3, mirrored=bool(self.f4))
+                state.home.data, animal_id, self.arg(1, 0), self.arg(2, 0),
+                habitat_id=self.arg(3, 0), mirrored=bool(self.arg(4, 0)))
             Achievements.record(state, "BuyPet")
         elif int(animal_id) // 100000 == HomeAnimals.ANIMAL_TYPE:
             HomeAnimals.add(
-                state.home.data, animal_id, self.f1, self.f2,
-                habitat_id=self.f3, mirrored=bool(self.f4))
+                state.home.data, animal_id, self.arg(1, 0), self.arg(2, 0),
+                habitat_id=self.arg(3, 0), mirrored=bool(self.arg(4, 0)))
         state.save()
         logger.info("[CMD] buy animal {} for {}".format(animal_id, price))
         return True
