@@ -1,22 +1,30 @@
 import time
 
+from Logic import Achievements, TruckOrders
+from Logic.Commands.LogicCommand import LogicCommand
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
-from Logic import Achievements, TruckOrders
 
 
 class LogicCompleteOrderCommand(LogicCommand):
-    """Complete a farm order (f0 = order index).
+    """Complete the truck order in one board slot (f0 = slot, f1 = day).
+    ``LogicCompleteOrderCommand::createAndDecode`` reads a byte (the index
+    returned by ``LogicOrder::getIndex``) and then an int
+    (``LogicGameMode::getCurrentDayIndex``); ``execute`` looks the order up
+    with the byte.  Reading the int as the slot made every delivery target
+    slot 0, so the request/payout came from a different order than the one
+    the client showed.
 
-    ``LogicOrder::countCashAndExp`` sums each requested good's ``OrderPrice``
-    and ``OrderExp`` values.  The server does not model generated order
-    contents, so the payout is derived from the level's
-    ``OrderMinValue``/``OrderMaxValue`` window in ``exp_levels.csv``.
+    The order itself (requested goods, cash, exp) lives in the order board
+    that ``LogicOrderTable::load`` reads from the home JSON, so the server is
+    the authority: the command only carries the slot.  The payout is the
+    stored ``Cash``/``Exp`` -- ``LogicOrder::countCashAndExp`` over the stored
+    goods -- and never a value guessed from the level window.
 
-    The client does not pay out immediately: it sends the truck away and the
-    reward is claimed by ``LogicCollectCarCommand``.  The pending reward is
-    stored in the farm state so both commands stay in sync.
+    The client deducts the goods from its own inventory before sending, pays
+    out only when the truck comes back (``LogicCollectCarCommand``), and
+    auto-collects an unclaimed previous reward first; all three are mirrored
+    here.
     """
 
     NAME = "LogicCompleteOrderCommand"
@@ -24,42 +32,74 @@ class LogicCompleteOrderCommand(LogicCommand):
     FIELDS = ['byte', 'int', 'tick']
 
     def execute(self, state):
-        order = self.f1
+        slot = self.arg(0, 0)
         level = int(getattr(state.account, "exp_level", 1) or 1)
         if not TruckOrders.unlocked(level):
             state.save()
             return False
-        level_row = self.data.level_row(level)
-        cooldown = (
-            level_row.i("OrderCancelTimeMin", 0) * 60
-            if level_row is not None else 120
-        )
-        current = TruckOrders.record(state.home.data, order)
-        last_completed = int(current.get("CompletedAt") or 0)
-        if last_completed and self.now - last_completed < max(1, cooldown):
-            logger.info(
-                "[CMD] complete order {} rejected: cooldown {}s".format(
-                    order, max(0, cooldown - (self.now - last_completed))))
-            state.save()
-            return False
+        order = TruckOrders.order_at(state.home.data, slot, level)
+        # ``LogicOrderTable::innerUpdate`` authors the replacement order on the
+        # client when a discarded slot's timer ends, so the player can deliver
+        # an order this server has not seen yet.  Adopt it instead of rejecting
+        # goods the client has already handed over (and deduct nothing: the
+        # server does not know what that order asked for).
+        if order is None:
+            order = TruckOrders.generate_order(
+                state.home.data, slot, level, now=self.now)
+            if order is None or not TruckOrders.goods_of(order):
+                logger.info(
+                    f"[CMD] complete order {slot}: no truck order in that slot")
+                state.save()
+                return False
+        # No cooldown gate here: the client only checks ``couldComplete`` (the
+        # barn) on a slot that holds an order, so a server-only timer rejected
+        # deliveries the player could see and had paid for.
+        goods = TruckOrders.goods_of(order)
+        inventory = state.home.inventory
+        # Only an order the client was shown (``mark_synced``) is the one it
+        # pays goods for; every other slot order is either client-authored or
+        # generated after the last home packet.
+        deduct = bool(order.get("_Synced"))
+        if deduct:
+            missing = [
+                (good, need, inventory.amount(good))
+                for good, need in goods
+                if inventory.amount(good) < need
+            ]
+            if missing:
+                # The barn cannot back this order, so it is not the one the
+                # client showed (it checks its own barn before sending).
+                logger.info(
+                    f"[CMD] complete order {slot}: barn lacks {missing}, "
+                    "treating it as the client-authored order")
+                deduct = False
 
+        # The client collects the previous truck reward before the new order
+        # leaves (`LogicCompleteOrderCommand::execute` -> giveAvatarReward).
         previous = TruckOrders.take_pending_reward(state.home.data)
         if previous is not None:
             TruckOrders.grant_reward(self, state, previous)
-            logger.info("[CMD] auto-collected previous car reward for order {}".format(
-                previous.get("order")))
+            logger.info(
+                "[CMD] auto-collected previous car reward for order {}".format(
+                    previous.get("order")))
 
-        cash, exp = self.order_reward(state, order)
+        if deduct:
+            for good, need in goods:
+                inventory.take(good, need)
+        cash, exp = TruckOrders.reward_of(order)
         TruckOrders.complete(
-            state.home.data, order, cash, exp, voucher=0,
+            state.home.data, slot, cash, exp,
+            voucher=int(order.get("Voucher") or 0),
             now=self.now, level=level)
         Achievements.record(state, "CarOrders", now=self.now)
         Achievements.record(state, "TurboCarOrders", now=self.now)
         state.account_stat("truck_orders_completed", 1)
         day = time.strftime("%Y%m%d")
         state.account_stat("truck_orders_" + day, 1)
-        logger.info("[CMD] complete order {} -> pending cash {}, exp {}".format(
-            order, cash, exp))
+        goods_text = " ".join(f"{g}x{n}" for g, n in goods)
+        logger.info(
+            f"[CMD] complete order {slot} -> {goods_text} -> "
+            f"pending cash {cash}, exp {exp}")
         state.save()
         return True
 

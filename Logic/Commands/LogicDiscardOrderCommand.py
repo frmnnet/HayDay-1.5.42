@@ -1,13 +1,23 @@
+from Logic import TruckOrders
+from Logic.Commands.LogicCommand import LogicCommand
 from Utils.Logging import logger
 from Utils.Reader import Reader
-from Logic.Commands.LogicCommand import LogicCommand
-from Logic import TruckOrders
+
+
+def order_level(order, default):
+    """The ``Lvl`` an order was generated with, or ``default`` when absent."""
+    try:
+        return max(1, int(order.get("Lvl") or default))
+    except (TypeError, ValueError, AttributeError):
+        return int(default or 1)
 
 
 class LogicDiscardOrderCommand(LogicCommand):
-    """Discard a farm order (no reward).
+    """Discard the order in one board slot (f0 = slot, no reward).
 
-    Args (best guess): order_id
+    ``LogicOrderTable::orderCancelled`` empties the slot and starts the
+    ``OrderCancelSeconds`` cooldown, so only a slot that really holds an order
+    can be discarded.
     """
 
     NAME = "LogicDiscardOrderCommand"
@@ -15,19 +25,24 @@ class LogicDiscardOrderCommand(LogicCommand):
     FIELDS = ['byte', 'tick']
 
     def execute(self, state):
-        order = self.arg(0, 0)
+        slot = self.arg(0, 0)
         level = int(getattr(state.account, "exp_level", 1) or 1)
         if not TruckOrders.unlocked(level):
             state.save()
             return False
-        level_row = self.data.level_row(level)
-        cooldown = (
-            level_row.i("OrderCancelTimeMin", 0) * 60
-            if level_row is not None else 0
-        )
+        order = TruckOrders.order_at(state.home.data, slot, level)
+        if order is None:
+            logger.info(f"[CMD] discard order {slot}: slot is already empty")
+            state.save()
+            return False
+        # ``LogicOrder::setOrderCancelled`` starts ``OrderCancelSeconds`` of the
+        # order's own level (its persisted ``Lvl``), not the player's current
+        # level, which matters for an order generated before a level up.
         TruckOrders.discard(
-            state.home.data, order, cooldown, self.now, level=level)
-        logger.info("[CMD] discard order {}".format(order))
+            state.home.data, slot,
+            TruckOrders.cooldown_seconds(order_level(order, level)),
+            self.now, level=level)
+        logger.info(f"[CMD] discard order {slot}")
         state.save()
         return True
     def decode(self):

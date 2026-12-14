@@ -1,8 +1,10 @@
 """Truck order lifecycle and event journal."""
+import contextlib
+import random
 import time
 
-from Logic.GameTime import seconds_to_ticks
 from Logic.GameData import TABLE_IDS
+from Logic.GameTime import seconds_to_ticks
 
 MAX_EVENTS = 100
 ORDER_TABLE_ID = TABLE_IDS["order_tables"] * 100000
@@ -43,7 +45,8 @@ def _find_object(data, data_id):
         if not isinstance(entry, dict):
             continue
         try:
-            if int(entry.get("ID")) == int(data_id):
+            object_id = entry.get("ID")
+            if object_id is not None and int(object_id) == int(data_id):
                 return entry
         except (TypeError, ValueError):
             continue
@@ -67,10 +70,8 @@ def ensure_client_objects(data, level=None):
     if level is not None and not unlocked(level):
         for entry in (table, car):
             if entry is not None:
-                try:
+                with contextlib.suppress(ValueError):
                     objects.remove(entry)
-                except ValueError:
-                    pass
         return None, None
 
     if table is None:
@@ -87,35 +88,408 @@ def ensure_client_objects(data, level=None):
     return table, car
 
 
-def _order_slot(data, slot, level=1):
+def _level_row(level):
+    from Logic.GameData import GameData
+    return GameData.instance().level_row(int(level or 1))
+
+
+def max_order_count(level):
+    """Open order slots (``exp_levels.csv`` ``MaxOrderCount``)."""
+    row = _level_row(level)
+    return max(1, min(ORDER_SLOTS, row.i("MaxOrderCount", 1) if row else 1))
+
+
+def cooldown_seconds(level):
+    row = _level_row(level)
+    return max(1, (row.i("OrderCancelTimeMin", 2) if row else 2) * 60)
+
+
+def speed_up_price(level, seconds_left):
+    """Diamonds to skip the order slot's cooldown.
+
+    ``LogicOrder::getSpeedUpPrice`` is
+    ``LogicGameConfig::getInstantCompletePrice(OrderSpeedUpPrice,
+    secondsLeft, OrderCancelSeconds)``: the level price scaled down by the
+    share of the cooldown that has already run out, rounded up, minimum 1.
+    """
+    seconds_left = int(seconds_left or 0)
+    if seconds_left <= 0:
+        return 0
+    row = _level_row(level)
+    base = max(1, row.i("OrderSpeedUpPrice", 1) if row else 1)
+    return max(1, -(-seconds_left * base // cooldown_seconds(level)))
+
+
+_candidate_cache = {}
+
+
+def order_candidates(level):
+    """Goods a truck order may request at this level.
+
+    ``LogicOrderTable::generateOrder`` walks the orderable goods tables and
+    keeps rows whose ``UnlockLevel`` the player reached; the row's
+    ``OrderValue``/``OrderPrice``/``OrderExp`` price the request.  Crops
+    (``fields.csv``) are ordered as often as barn goods, so they are included
+    even though the silo is not a warehouse table.
+    """
+    from Logic import Storage
+    from Logic.GameData import GameData
+    level = max(1, int(level or 1))
+    cached = _candidate_cache.get(level)
+    if cached is not None:
+        return cached
+    game_data = GameData.instance()
+    rows = []
+    tables = Storage.WAREHOUSE_RESOURCE_TABLES | {TABLE_IDS["fields"]}
+    for tid in sorted(tables):
+        for row in game_data.rows(tid):
+            if row.i("UnlockLevel", 0) > level:
+                continue
+            if row.i("OrderValue", 0) <= 0:
+                continue
+            rows.append(row)
+    _candidate_cache[level] = rows
+    return rows
+
+
+def _receiver_ids():
+    from Logic.GameData import GameData
+    return [row.global_id
+            for row in GameData.instance().rows(TABLE_IDS["orders"])]
+
+
+def _receiver(name):
+    """``OrderReceiver`` CSV name -> order-receiver data global id."""
+    if not name:
+        return 0
+    from Logic.GameData import GameData
+    row = GameData.instance().find(TABLE_IDS["orders"], name)
+    return int(row.global_id) if row is not None else 0
+
+
+def _pick_randrange(rng, low, high):
+    """``LogicGameObject::getRandomInt(high - low)``: ``low`` when empty."""
+    return rng.randrange(low, high) if high > low else low
+
+
+def _grouped_rows(tid):
+    """CSV rows grouped under their ``Name`` cell (continuation rows).
+
+    ``predefined_orders.csv`` and ``special_orders.csv`` write one requirement
+    per line and leave ``Name`` empty on the follow-up lines; the client's
+    ``createReferences`` merges those into a single order.  ``Row.subs`` holds
+    the continuation lines as their column -> typed value dicts.
+    """
+    from Logic.GameData import GameData
+    return [(row, [values for values in (row.values, *row.subs)
+                  if values.get("Goods")])
+            for row in GameData.instance().rows(tid) if row.name]
+
+
+def _multiplier(level_row, rng):
+    """``LogicOrderTable::generateOrder``'s ``CashExpMultiplier`` roll."""
+    spread = level_row.i("CashExpMultiplier", 0) if level_row else 0
+    return _pick_randrange(rng, -spread, spread) if spread >= 1 else 0
+
+
+def _random_voucher(level, rng):
+    """``LogicGameMode::getRandomVoucher``: weighted, unlocked, feature gated."""
+    from Logic.GameData import GameData
+    game_data = GameData.instance()
+    feature = game_data.feature("Vouchers")
+    if (feature is None or not game_data.feature_enabled("Vouchers")
+            or feature.i("UnlockLevel", 0) > level):
+        return 0
+    rows = [row for row in game_data.rows(TABLE_IDS["vouchers"])
+            if row.i("UnlockLevel", 0) <= level and row.i("Probability", 0) > 0]
+    total = sum(row.i("Probability", 0) for row in rows)
+    if total < 1:
+        return 0
+    roll = rng.randrange(total)
+    for row in rows:
+        roll -= row.i("Probability", 0)
+        if roll < 0:
+            return row.i("VoucherType", 0)
+    return 0
+
+
+def voucher_item(voucher_type):
+    """Inventory item given for a voucher reward type (``getVoucherByType``)."""
+    if not voucher_type:
+        return 0
+    from Logic.GameData import GameData
+    for row in GameData.instance().rows(TABLE_IDS["vouchers"]):
+        if row.i("VoucherType", 0) == int(voucher_type):
+            return int(row.global_id)
+    return 0
+
+
+def _build_order(level, goods, amounts, multiplier, receiver, voucher=0):
+    """Assemble one ``LogicOrder::save`` object and apply ``createdNew``."""
+    datas, units = [], []
+    cash = exp = 0
+    for row, raw_amount in zip(goods, amounts, strict=False):
+        amount = max(1, int(raw_amount))
+        datas.append(int(row.global_id))
+        units.append(amount)
+        cash += row.i("OrderPrice", 0) * amount
+        exp += row.i("OrderExp", 0) * amount
+    if datas:
+        # LogicOrder::createdNew: cash +mult%, exp -mult%, both at least 1.
+        cash = max(1, cash * (100 + multiplier) // 100)
+        exp = max(1, exp * (100 - multiplier) // 100)
+    return {
+        "Datas": datas,
+        "Amounts": units,
+        "Lvl": level,
+        "New": True,
+        "Receiver": int(receiver or 0),
+        "Cash": cash,
+        "Exp": exp,
+        "BonusCash": 0,
+        "BonusExp": 0,
+        "Voucher": int(voucher or 0),
+        "CashExpMultiplier": multiplier,
+        # Server bookkeeping, never serialized (``Home.to_json`` drops the
+        # keys starting with ``_``): True once this exact order has been
+        # included in a home packet, i.e. the client has seen it and can pay
+        # its goods.  A client-authored replacement is not synced.
+        "_Synced": False,
+    }
+
+
+def _predefined_order(data, rng):
+    """First not-yet-delivered row of ``predefined_orders.csv``.
+
+    ``LogicOrderTable::generateOrder`` walks table 33 in order and uses every
+    row once (its inventory bit list records the used ones), so a new farm gets
+    the small scripted orders the tutorials walk the player through.
+    """
+    used = data.setdefault("PredefinedOrders", [])
+    if not isinstance(used, list):
+        used = data["PredefinedOrders"] = []
+    from Logic.GameData import GameData
+    items = GameData.instance()
+    for index, (_head, entries) in enumerate(
+            _grouped_rows(TABLE_IDS["predefined_orders"])):
+        if index in used:
+            continue
+        goods, amounts = [], []
+        for values in entries:
+            good = items.item(values.get("Goods"))
+            if good is None:
+                continue
+            goods.append(good)
+            amounts.append(int(values.get("GoodAmounts") or 1))
+        if not goods:
+            continue
+        used.append(index)
+        receiver = next((values.get("OrderReceiver") for values in entries
+                         if values.get("OrderReceiver")), "")
+        return goods, amounts, _receiver(receiver)
+    return None
+
+
+def _special_order(level, level_row, orders, slot, rng):
+    """``LogicOrderTable::generateOrder``'s special (voucher) order branch."""
+    if level_row is None:
+        return None
+    max_special = level_row.i("SpecialOrderMaxCount", 0)
+    if max_special <= 0:
+        return None
+    used = sum(1 for index, order in enumerate(orders)
+               if index != int(slot) and isinstance(order, dict)
+               and int(order.get("Voucher") or 0))
+    if used >= max_special:
+        return None
+    if rng.randrange(100) > level_row.i("SpecialOrderProbablity", 0):
+        return None
+    groups = [(head, entries)
+              for head, entries in _grouped_rows(TABLE_IDS["special_orders"])
+              if head.i("UnlockLevel", 0) <= level
+              and head.i("Probability", 0) > 0]
+    total = sum(head.i("Probability", 0) for head, _entries in groups)
+    if total < 1:
+        return None
+    roll = rng.randrange(total)
+    chosen = None
+    for head, entries in groups:
+        roll -= head.i("Probability", 0)
+        if roll < 0:
+            chosen = (head, entries)
+            break
+    if chosen is None or not chosen[1]:
+        return None
+    head, entries = chosen
+    from Logic.GameData import GameData
+    items = GameData.instance()
+    # Target value is a share of the level's OrderMaxValue; requirements are
+    # drawn one at a time (repeats raise that good's amount) until it is met.
+    target = (level_row.i("OrderMaxValue", 1)
+              * head.i("OrderValueMultiplier", 100) // 100)
+    goods, amounts, value = [], [], 0
+    while entries and value < target:
+        values = entries[rng.randrange(len(entries))]
+        good = items.item(values.get("Goods"))
+        if good is None:
+            break
+        if good in goods:
+            amounts[goods.index(good)] += 1
+        else:
+            goods.append(good)
+            amounts.append(1)
+        value += max(1, good.i("OrderValue", 1))
+    if not goods:
+        return None
+    receiver = next((values.get("OrderReceiver") for values in entries
+                     if values.get("OrderReceiver")), "")
+    return goods, amounts, _receiver(receiver), _random_voucher(level, rng)
+
+
+def _normal_order(level, level_row, rng):
+    """Scripted-order-free generation (the ``LABEL_26`` branch)."""
+    rows = order_candidates(level)
+    if not rows or level_row is None:
+        return [], []
+    kinds_low = max(1, level_row.i("MinGoodsInOrderDelivery", 1))
+    kinds_high = max(
+        kinds_low, level_row.i("MaxGoodsInOrderDelivery", kinds_low))
+    target_low = max(1, level_row.i("OrderMinValue", 1))
+    target_high = max(target_low, level_row.i("OrderMaxValue", target_low))
+    target = _pick_randrange(rng, target_low, target_high)
+    kinds = min(len(rows), _pick_randrange(rng, kinds_low, kinds_high))
+    chosen = rng.sample(rows, kinds)
+    # Every good gains one unit per pass, and the pass that reaches the value
+    # target ends the loop (LogicOrder::generateOrder).
+    per_pass = sum(max(1, row.i("OrderValue", 1)) for row in chosen)
+    return chosen, [max(1, -(-target // per_pass))] * len(chosen)
+
+
+def generate_order(data, slot, level, now=None, rng=random):
+    """Fill one board slot with a complete order in ``LogicOrder::save`` form.
+
+    Mirrors ``LogicOrderTable::generateOrder``: the predefined tutorial orders
+    first, then the special (voucher) orders, then ``MinGoodsInOrderDelivery``
+    ..``MaxGoodsInOrderDelivery`` distinct goods whose amounts grow one unit per
+    pass until the ``OrderMinValue``..``OrderMaxValue`` order value is reached.
+    ``Cash``/``Exp`` are ``LogicOrder::countCashAndExp`` with the level's
+    ``CashExpMultiplier`` spread applied (``LogicOrder::createdNew``).  The
+    client trusts these values on load, so the server owns both the request
+    and the payout.
+    """
+    table, _car = ensure_client_objects(data, level)
+    if table is None:
+        return None
+    level = max(1, int(level or 1))
+    level_row = _level_row(level)
+    orders = table["Orders"]
+    while len(orders) <= int(slot):
+        orders.append({})
+    multiplier = _multiplier(level_row, rng)
+    voucher = 0
+    receivers = _receiver_ids()
+    # ``generateOrder`` sets a random receiver before any scripted branch
+    # overwrites it with the receiver named in the CSV row.
+    receiver = rng.choice(receivers) if receivers else 0
+    predefined = _predefined_order(data, rng)
+    if predefined is not None:
+        goods, amounts, named = predefined
+        receiver = named or receiver
+    else:
+        special = _special_order(level, level_row, orders, slot, rng)
+        if special is not None:
+            goods, amounts, named, voucher = special
+            receiver = named or receiver
+        else:
+            goods, amounts = _normal_order(level, level_row, rng)
+    order = _build_order(
+        level, goods, amounts, multiplier, receiver, voucher)
+    orders[int(slot)] = order
+    entry = record(data, slot)
+    entry["Ready"] = int(time.time() if now is None else now)
+    entry["New"] = True
+    return order
+
+
+def order_at(data, slot, level=None):
+    """Client-visible order of one slot, or None when it has no goods."""
     table, _car = ensure_client_objects(data, level)
     if table is None:
         return None
     orders = table["Orders"]
     slot = int(slot)
-    while len(orders) <= slot:
-        orders.append({"Lvl": max(1, int(level))})
-    order = orders[slot]
-    if not isinstance(order, dict):
-        order = {"Lvl": max(1, int(level))}
-        orders[slot] = order
-    return order
-
-
-def _finish_order(data, slot, level=1, cooldown_seconds=0, now=None):
-    """Serialize the exact ``LogicOrder::save`` empty/cooldown shape."""
-    now = int(time.time()) if now is None else int(now)
-    order = _order_slot(data, slot, level)
-    if order is None:
+    if not 0 <= slot < len(orders):
         return None
-    order.clear()
-    order["Lvl"] = max(1, int(level))
-    seconds = max(0, int(cooldown_seconds or 0))
-    order["Timer"] = {
-        "StartSeconds": seconds,
-        "TicksLeft": seconds_to_ticks(seconds),
-    }
+    order = orders[slot]
+    if not isinstance(order, dict) or not order.get("Datas"):
+        return None
     return order
+
+
+def goods_of(order):
+    """``[(good global id, amount), ...]`` requested by an order."""
+    datas = order.get("Datas") or []
+    amounts = order.get("Amounts") or []
+    goods = []
+    for raw_id, raw_amount in zip(datas, amounts, strict=False):
+        try:
+            gid, amount = int(raw_id), int(raw_amount)
+        except (TypeError, ValueError):
+            continue
+        if gid > 0 and amount > 0:
+            goods.append((gid, amount))
+    return goods
+
+
+def reward_of(order):
+    return int(order.get("Cash") or 0), int(order.get("Exp") or 0)
+
+
+def refresh(data, level, now=None):
+    """Keep every open slot stocked with a server-generated order."""
+    table, _car = ensure_client_objects(data, level)
+    if table is None or not unlocked(level):
+        return
+    now = int(time.time()) if now is None else int(now)
+    count = max_order_count(level)
+    orders = table["Orders"]
+    del orders[count:]
+    while len(orders) < count:
+        orders.append({})
+    for slot in range(count):
+        if order_at(data, slot, level) is not None:
+            # A full order has no countdown (``LogicOrder::updateTimer`` only
+            # ticks state 0); a stale Timer from an older build would make the
+            # client treat the slot as waiting and author its own order.
+            orders[slot].pop("Timer", None)
+            continue
+        ready = int(record(data, slot).get("Ready") or 0)
+        if ready <= now:
+            generate_order(data, slot, level, now=now)
+        else:
+            # A discarded slot waits for OrderCancelTimeMin.  Keep its timer
+            # in step with the saved deadline so the client unlocks on time.
+            orders[slot] = {
+                "Timer": {
+                    "StartSeconds": cooldown_seconds(level),
+                    "TicksLeft": seconds_to_ticks(ready - now),
+                },
+            }
+
+
+def mark_synced(data):
+    """Flag the board orders the client is about to be shown.
+
+    Only a slot the client has loaded (and whose goods it therefore pays when
+    the player delivers) may be charged against the barn
+    (``LogicOrderCommand`` deducts goods for ``_Synced`` orders only).
+    """
+    table, _car = ensure_client_objects(data)
+    if table is None:
+        return
+    for order in table["Orders"]:
+        if isinstance(order, dict) and order.get("Datas"):
+            order["_Synced"] = True
 
 
 def _set_car_reward(data, cash=0, exp=0, bonus_cash=0, bonus_exp=0,
@@ -201,8 +575,10 @@ def grant_reward(command, state, reward):
     if exp:
         command.earn_exp(state, exp)
     if voucher:
-        item = command.data.gid(19, "Voucher") or 1900052
-        command.give(state, item, voucher)
+        # ``LogicCar::giveAvatarReward`` grants the voucher row itself, once.
+        item = voucher_item(voucher)
+        if item:
+            command.give(state, item, 1)
 
 
 def complete(data, slot, cash, exp, voucher=0, now=None, level=1):
@@ -227,7 +603,18 @@ def complete(data, slot, cash, exp, voucher=0, now=None, level=1):
         "ready": now,
     }
     data["CarReward"] = reward
-    _finish_order(data, slot, level=level)
+    # ``LogicOrder::setOrderCollected`` clears the slot and lets
+    # ``LogicOrderTable::innerUpdate`` author the replacement *on the client*.
+    # Do not push a home snapshot to overwrite it: the client answers an
+    # unsolicited ``OwnHomeDataMessage`` through ``ModeManager::setMode(home)``
+    # (a ``GoHomeMessage`` round trip), which reloads the farm.  Keep the slot
+    # empty here; the client authors it and the completion adopts it.
+    table, _car = ensure_client_objects(data, level)
+    if table is not None:
+        orders = table["Orders"]
+        while len(orders) <= slot:
+            orders.append({})
+        orders[slot] = {}
     _set_car_reward(
         data, cash=int(cash), exp=int(exp), item_global_id=int(voucher),
         level=level)
@@ -264,16 +651,28 @@ def collect(data, slot=None, now=None, level=1):
 def discard(data, slot, cooldown_seconds=0, now=None, level=1):
     now = int(time.time()) if now is None else int(now)
     slot = int(slot)
+    seconds = max(1, int(cooldown_seconds or 0))
     entry = record(data, slot)
     entry.update({
         "State": "discarded",
         "Discarded": True,
         "DiscardedAt": now,
-        "Ready": now + max(0, int(cooldown_seconds)),
+        "Ready": now + seconds,
     })
-    _finish_order(
-        data, slot, cooldown_seconds=max(0, int(cooldown_seconds)), now=now,
-        level=level)
+    table, _car = ensure_client_objects(data, level)
+    if table is not None:
+        orders = table["Orders"]
+        while len(orders) <= slot:
+            orders.append({})
+        # ``LogicOrder::setOrderCancelled`` empties the slot and starts
+        # ``OrderCancelSeconds``; the client rebuilds a new order itself when
+        # that timer we send here runs out, so the slot must stay empty.
+        orders[slot] = {
+            "Timer": {
+                "StartSeconds": seconds,
+                "TicksLeft": seconds_to_ticks(seconds),
+            },
+        }
     reward = pending_reward(data)
     if reward is not None and int(reward.get("order", -1)) == slot:
         data.pop("CarReward", None)
@@ -282,12 +681,24 @@ def discard(data, slot, cooldown_seconds=0, now=None, level=1):
 
 
 def speed_up(data, slot, now=None, level=1):
+    """Finish a waiting slot's cooldown now (``LogicOrderTable::speedUp``).
+
+    The client only sends this for a slot that holds no order: it sets the
+    timer finished, then ``innerUpdate`` authors the order on the client.  So
+    the slot is left empty here and the delivery is adopted later; generating
+    one anyway would diverge from the client's board.
+    """
     now = int(time.time()) if now is None else int(now)
     slot = int(slot)
     entry = record(data, slot)
     entry["Ready"] = now
     entry["SpeededUp"] = True
-    _finish_order(data, slot, now=now, level=level)
+    table, _car = ensure_client_objects(data, level)
+    if table is not None:
+        orders = table["Orders"]
+        while len(orders) <= slot:
+            orders.append({})
+        orders[slot] = {}
     reward = pending_reward(data)
     if reward is not None and int(reward.get("order", -1)) == slot:
         reward["ready"] = now
@@ -315,6 +726,19 @@ def normalize(data, level=None):
         # Below level 4 the truck is removed by ensure_client_objects(); do
         # not mirror an old reward back into objects that must not exist.
         return
+    if (level is not None and "PredefinedOrders" not in data
+            and any(order_at(data, slot, level)
+                    for slot in range(max_order_count(level)))):
+        # Saves written before the tutorial orders were journalled already
+        # delivered theirs (the client's table-33 bit list says so); only a
+        # farm that does not have a board yet still gets the scripted rows.
+        data["PredefinedOrders"] = list(range(len(
+            _grouped_rows(TABLE_IDS["predefined_orders"]))))
+    if level is not None:
+        # Every order slot must be stocked by the server: an empty slot with
+        # a finished timer makes the client generate its own order, whose
+        # goods the completion command cannot carry back to us.
+        refresh(data, int(level or 1))
     reward = pending_reward(data)
     if reward is None:
         car = _find_object(data, CAR_ID)

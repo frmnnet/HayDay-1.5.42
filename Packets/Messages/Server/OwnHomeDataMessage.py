@@ -1,13 +1,20 @@
-from Utils.Writer import Writer
-from Utils.Storage import load_config
+from Logic import (
+    Achievements,
+    HomeObjects,
+    HomeTimers,
+    MysteryBoxes,
+    RoadsideStand,
+    Storage,
+    TruckOrders,
+    Wheel,
+)
 from Logic.ClientAvatar import LogicClientAvatar
 from Logic.GameData import GameData
-from Logic.GameTime import now_seconds
 from Logic.GameState import GameState
-from Logic import (
-    Achievements, HomeObjects, HomeTimers, MysteryBoxes, RoadsideStand,
-    Storage, TruckOrders, Wheel)
+from Logic.GameTime import now_seconds
 from Utils.Logging import logger
+from Utils.Storage import load_config
+from Utils.Writer import Writer
 
 data = GameData()
 
@@ -33,6 +40,11 @@ class OwnHomeDataMessage(Writer):
             # loaded, so refresh the server's command aliases from the same
             # order immediately before serializing it.
             TruckOrders.ensure_client_objects(home.data, state.account.exp_level)
+            # Fill every open slot first, then flag the orders as client-visible:
+            # only those may be charged against the barn on delivery, because
+            # the client authors its own replacement order between home loads.
+            TruckOrders.refresh(home.data, state.account.exp_level)
+            TruckOrders.mark_synced(home.data)
             Wheel.ensure(home.data, state.account.exp_level)
             MysteryBoxes.sync(state, state.account.exp_level)
             RoadsideStand.ensure(home.data, state.account.exp_level)
